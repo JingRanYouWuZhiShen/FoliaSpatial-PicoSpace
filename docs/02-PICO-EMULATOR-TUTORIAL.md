@@ -4,61 +4,27 @@
 
 ---
 
-## 一、 前置环境安装（仅首次需要）
+## 一、 F 盘隔离工具仓（已为你全部自动部署就绪！）
 
-通过自动检测，当前机器已安装 **Git 2.56.1**（位于 `E:\Microsoft Visual Studio\...`）和 **Microsoft JDK 25**，还需补充 **Node.js 20+** 与 **PICO Emulator（通过 PICO CLI 或 Android Studio 安装）**。
+按你的要求，所有重型 SDK、PICO CLI、Android 35 编译套件与 **PICO OS 6 空间模拟器（v6.3.0）** 已全部安装在 **`F:\PicoSpacePro\DevTools\`** 目录下，不占用 C 盘容量：
 
-### 1. 安装 Node.js 20/22 LTS（路线 A 与 `pico-cli` 必需）
-在 PowerShell 中执行（或前往 https://nodejs.org 下载 LTS 安装包并指定安装到 `E:\nodejs`）：
-```powershell
-winget install OpenJS.NodeJS.LTS --source winget
-```
-安装完成后重开一个终端验证：
-```powershell
-node -v   # 应 >= v20.0.0
-npm.cmd -v
-```
-
-> [!IMPORTANT]
-> **Windows PowerShell 常见报错修复（`禁止运行脚本 / npm.ps1 UnauthorizedAccess`）**
-> Windows 默认限制 PowerShell 执行 `.ps1` 脚本（会导致直接输入 `npm`、`pico-cli` 或 `.\scripts\*.ps1` 报 `PSSecurityException`）。
-> * **一劳永逸官方配置（推荐）**：在你的 PowerShell 中执行一次以下命令开启当前用户的本地脚本权限（输入 `Y` 确认）：
->   ```powershell
->   Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned
->   ```
-> * **不想改策略时的替代写法**：把 `npm` 写成 `npm.cmd`（如 `npm.cmd install`、`npm.cmd run dev`），或直接双击/运行 `.\scripts\start-route-a.cmd`。
-
-### 2. 安装 PICO Emulator（两种官方方式任选其一）
-
-#### 方式一：通过官方 `@picoxr/pico-cli` 命令行一键部署（推荐，最快跑通路线 A）
-```powershell
-# 1. 全局安装 PICO 官方 CLI
-npm install -g @picoxr/pico-cli
-
-# 2. 初始化 PICO 开发环境
-pico-cli setup
-
-# 3. 安装 PICO OS 6 空间模拟器镜像并自检环境（需 NVIDIA 显卡 >= 8GB 显存，预留 ~20GB 磁盘空间）
-pico-cli emulator install
-pico-cli emulator setup
-pico-cli emulator doctor
-
-# 4. 启动 PICO OS 6 空间模拟器
-pico-cli emulator start
-```
-
-#### 方式二：通过 Android Studio 可视化安装（兼顾未来路线 B Kotlin 原生开发）
-1. 下载安装 **Android Studio**（建议安装到 `E:\Android\Android Studio`，首次向导中将 **Android SDK Location** 设为 `E:\Android\Sdk` 以免占满 C 盘）。
-2. 将 `E:\Android\Sdk\platform-tools` 加入系统环境变量 `Path`（即可在任意终端使用 `adb`）。
-3. 打开 Android Studio -> **File > Settings > Plugins**，搜索并安装 **PICO Spatial Plugin**（或参考 https://developer.picoxr.com 配置插件源）。
-4. 进入 **Settings > Languages & Frameworks > PICO Spatial Tools**，勾选 **PICO OS 6** 下的 **PICO Emulator**，指定工具存储路径（如 `E:\Android\PicoSpatialTools`），点击 **OK** 下载。
-5. 打开 Android Studio 右侧边栏的 **PICO** 面板 -> 点击 **Device** 旁的 **`+`** 号创建 PICO Space Pro / PICO OS 6 模拟器实例 -> 点击 **Start (▶)** 启动。
+| 组件名称 | F 盘实际安装路径 | 当前状态 |
+| :--- | :--- | :--- |
+| **PICO CLI (`v1.0.0`)** | `F:\PicoSpacePro\DevTools\npm-global\pico-cli.cmd` | ✅ 已就绪 |
+| **PICO Emulator (`v6.3.0`)** | `F:\PicoSpacePro\DevTools\PicoHome\6.3\emulator\emulator.exe` | ✅ 已就绪 (`PICO_HOME`) |
+| **PICO WebSpatial 运行时** | `F:\PicoSpacePro\DevTools\PicoHome\6.0\webspatial\PicoBrowser.apk` | ✅ 已就绪 |
+| **空间模拟器 AVD 镜像实例** | `F:\PicoSpacePro\DevTools\PicoAvd\Pico_Emulator_6_3.avd` *(通过目录联接挂载)* | ✅ 已创建 (`Pico_Emulator_6_3`) |
+| **Android 35 SDK & `adb.exe`** | `F:\PicoSpacePro\DevTools\Android\Sdk` (`ANDROID_HOME`) | ✅ 已就绪 (路线 A 联调与未来路线 B 编译通用) |
 
 > [!TIP]
-> 随时可在项目根目录运行我们预置的自检脚本，查看上述工具是否已就绪：
-> ```powershell
-> .\scripts\env-check.ps1
-> ```
+> 为免去修改 Windows PowerShell 脚本执行策略的麻烦，我们提供了纯 `.cmd` 批处理入口 **`scripts\start-route-a.cmd`** 与 **`scripts\pico-debug.cmd`**，你在任何 PowerShell 或 CMD 窗口都可直接运行，零权限报错！
+
+### 随时自检 F 盘模拟器环境健康度
+在项目根目录 `f:\PicoSpacePro\CyberMusicPlayer` 执行：
+```powershell
+.\scripts\pico-debug.cmd doctor
+.\scripts\pico-debug.cmd status
+```
 
 ---
 
@@ -76,30 +42,39 @@ pico-cli emulator start
 
 ---
 
-## 三、 一键启动路线 A 与连接 PICO Emulator 标准流程
+## 三、 一键启动路线 A 与连接 F 盘 PICO Emulator 标准流程
 
-我们已在 `scripts/pico-emulator-debug.ps1` 中封装好全部调试入口：
+我们已在 `scripts\start-route-a.cmd` 与 `scripts\pico-debug.cmd` 中封装好全部零权限阻碍入口：
 
 ### 步骤 1：启动路线 A 开发服务器（终端 1）
 ```powershell
-cd f:\PicoSpacePro\CyberMusicPlayer\apps\route-a-webspatial
-npm install
-npm run dev
+cd f:\PicoSpacePro\CyberMusicPlayer
+.\scripts\start-route-a.cmd
 ```
 
-### 步骤 2：一键打通模拟器隧道并唤醒空间浏览器（终端 2）
-确保 PICO Emulator 已经启动并显示出 PICO OS 6 空间桌面后，在项目根目录执行：
+### 步骤 2：一键启动 F 盘 PICO OS 6 空间模拟器（终端 2）
 ```powershell
-# 自动检测模拟器 ADB 连接 -> 建立 5173 端口反向映射 -> 在模拟器 PICO 浏览器中直接打开 http://localhost:5173
-.\scripts\pico-emulator-debug.ps1 connect
+cd f:\PicoSpacePro\CyberMusicPlayer
+.\scripts\pico-debug.cmd emulator-start
 ```
 
-该脚本同时支持以下快捷子命令：
+### 步骤 3：一键打通模拟器隧道并唤醒空间浏览器 / 独立空间应用（终端 2 或 3）
+等模拟器画面进入 PICO OS 6 空间桌面后，执行以下任一命令：
 ```powershell
-.\scripts\pico-emulator-debug.ps1 status          # 检查模拟器连接、端口映射与本地 5173 服务状态
-.\scripts\pico-emulator-debug.ps1 start-emulator  # 调用 pico-cli 启动 PICO OS 6 模拟器
-.\scripts\pico-emulator-debug.ps1 open-sandbox    # 在模拟器中打开零编译依赖的 WebXR 硬件能力探针页
-.\scripts\pico-emulator-debug.ps1 logcat          # 实时过滤模拟器中的 Chromium / WebSpatial / WebXR 控制台日志与报错
+# 模式 A：在模拟器 PICO 浏览器中打开 http://localhost:5173/?pico_debug=1 (支持 WebXR 360° 全景 VR/MR)
+.\scripts\pico-debug.cmd connect
+
+# 模式 B：直接以 PICO OS 6 原生独立空间应用 (WebSpatial Standalone App) 形态拉起 manifest.webmanifest！
+.\scripts\pico-debug.cmd launch-webapp
+```
+
+其他常用联调命令：
+```powershell
+.\scripts\pico-debug.cmd status         # 查看模拟器运行状态与 ADB 端口映射
+.\scripts\pico-debug.cmd doctor         # 检查 F 盘 PICO_HOME / Android 35 SDK / 虚拟化 5 项指标
+.\scripts\pico-debug.cmd open-sandbox   # 打开零编译 WebXR & HRTF 空间音频硬件探针页
+.\scripts\pico-debug.cmd logcat         # 实时监听模拟器 Chromium / WebSpatial / WebXR 日志
+.\scripts\pico-debug.cmd emulator-stop  # 关闭运行中的 PICO 模拟器
 ```
 
 ### 步骤 3：在模拟器中体验两种空间模式
