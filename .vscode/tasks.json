@@ -1,0 +1,41 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "1. 环境与 PICO 模拟器自检 (Env Check)",
+      "type": "shell",
+      "command": "powershell",
+      "args": ["-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}/scripts/env-check.ps1"],
+      "problemMatcher": []
+    },
+    {
+      "label": "2. 启动路线 A 开发服务器 (Route A Dev Server)",
+      "type": "shell",
+      "options": { "cwd": "${workspaceFolder}/apps/route-a-webspatial" },
+      "command": "npm run dev",
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "3. 一键连接 PICO Emulator 空间浏览器 (ADB Reverse + Launch)",
+      "type": "shell",
+      "command": "powershell",
+      "args": ["-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}/scripts/pico-emulator-debug.ps1", "connect"],
+      "problemMatcher": []
+    },
+    {
+      "label": "4. 监听 PICO Emulator WebXR/Chromium 日志 (Logcat)",
+      "type": "shell",
+      "command": "powershell",
+      "args": ["-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}/scripts/pico-emulator-debug.ps1", "logcat"],
+      "problemMatcher": []
+    },
+    {
+      "label": "5. 查看 Git 版本隔离快照列表 (List Snapshots)",
+      "type": "shell",
+      "command": "powershell",
+      "args": ["-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}/scripts/snapshot.ps1", "list"],
+      "problemMatcher": []
+    }
+  ]
+}

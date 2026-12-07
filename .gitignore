@@ -1,0 +1,45 @@
+# =====================================================================
+# CyberMusicPlayer - Multi-Route Ignore Rules (Route A Web & Route B Android/Kotlin)
+# =====================================================================
+
+# --- Node / Vite / WebSpatial (Route A) ---
+node_modules/
+dist/
+dist-ssr/
+dist-webspatial/
+*.local
+.vite/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# --- PICO Spatial SDK / Android Studio / Gradle (Route B) ---
+.gradle/
+build/
+captures/
+.externalNativeBuild/
+.cxx/
+local.properties
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# --- IDE & OS ---
+.idea/
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+!.vscode/tasks.json
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# --- Local Test Media & Secrets ---
+*.env
+*.env.*
+!*.env.example
+local-music/
+logs/
+*.log
