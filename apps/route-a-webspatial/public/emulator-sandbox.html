@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>PICO Emulator 零编译 WebXR & HRTF 空间探针</title>
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      body {
+        margin: 0;
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+        background: radial-gradient(circle at 50% 20%, #111c3a, #050816 70%);
+        color: #e2e8f0;
+        min-height: 100vh;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        padding: 24px;
+      }
+      .card {
+        width: min(820px, 94vw);
+        background: rgba(15, 23, 42, 0.72);
+        backdrop-filter: blur(18px);
+        border: 1px solid rgba(56, 189, 248, 0.28);
+        border-radius: 20px;
+        padding: 22px 26px;
+        margin-bottom: 18px;
+        box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 1.4rem;
+        color: #38bdf8;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+        gap: 12px;
+        margin-top: 14px;
+      }
+      .stat {
+        padding: 12px 14px;
+        border-radius: 12px;
+        background: rgba(30, 41, 59, 0.7);
+        border: 1px solid rgba(148, 163, 184, 0.16);
+      }
+      .stat .k {
+        font-size: 0.78rem;
+        color: #94a3b8;
+      }
+      .stat .v {
+        font-size: 1.02rem;
+        font-weight: 600;
+        margin-top: 4px;
+      }
+      .ok { color: #4ade80; }
+      .warn { color: #facc15; }
+      .bad { color: #f87171; }
+      button {
+        background: linear-gradient(135deg, #0ea5e9, #8b5cf6);
+        color: white;
+        border: none;
+        border-radius: 12px;
+        padding: 10px 18px;
+        font-size: 0.95rem;
+        font-weight: 600;
+        cursor: pointer;
+        margin-right: 10px;
+        margin-top: 8px;
+      }
+      button.secondary {
+        background: rgba(51, 65, 85, 0.85);
+        border: 1px solid rgba(148, 163, 184, 0.3);
+      }
+      input[type='range'] {
+        width: 100%;
+        margin-top: 8px;
+      }
+      pre {
+        background: rgba(2, 6, 23, 0.8);
+        padding: 12px;
+        border-radius: 10px;
+        font-size: 0.8rem;
+        overflow-x: auto;
+        max-height: 180px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <h1>🛠️ PICO OS 6 空间模拟器 · 零编译硬件与音频探针</h1>
+      <p style="margin: 0; color: #94a3b8; font-size: 0.9rem;">
+        无需 Node 编译即可在 PICO Emulator 浏览器验证 Secure Context、WebXR (VR/MR) 会话支持度与 Web Audio HRTF 3D 空间声场。
+      </p>
+      <div class="grid">
+        <div class="stat">
+          <div class="k">安全上下文 (Secure Context)</div>
+          <div class="v" id="st-secure">检测中...</div>
+        </div>
+        <div class="stat">
+          <div class="k">WebXR 全景 VR (immersive-vr)</div>
+          <div class="v" id="st-vr">检测中...</div>
+        </div>
+        <div class="stat">
+          <div class="k">WebXR 混合现实 (immersive-ar)</div>
+          <div class="v" id="st-ar">检测中...</div>
+        </div>
+        <div class="stat">
+          <div class="k">渲染帧率 (实时 RAF)</div>
+          <div class="v" id="st-fps">-- FPS</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2 style="margin-top: 0; font-size: 1.1rem;">🎧 HRTF 3D 空间声场与 WebXR 启动测试</h2>
+      <div>
+        <button id="btn-audio">▶ 启动内置赛博节拍 + HRTF 空间探针</button>
+        <button id="btn-xr" class="secondary">🌌 请求原生 WebXR 全景会话测试</button>
+      </div>
+      <div style="margin-top: 16px;">
+        <label for="azimuth" style="font-size: 0.88rem; color: #cbd5e1;">
+          HRTF 舞台声源水平方位角: <strong id="az-val">0° (正前方 2.4m)</strong>
+        </label>
+        <input id="azimuth" type="range" min="-90" max="90" value="0" />
+      </div>
+      <pre id="log-box">[Ready] 等待联调指令...</pre>
+    </div>
+
+    <script>
+      const logBox = document.getElementById('log-box');
+      function log(msg) {
+        const t = new Date().toLocaleTimeString();
+        logBox.textContent = `[${t}] ${msg}\n` + logBox.textContent;
+      }
+
+      async function probeEnvironment() {
+        const elSecure = document.getElementById('st-secure');
+        elSecure.textContent = window.isSecureContext ? 'YES (已解锁 XR)' : 'NO (请用 adb reverse 访问 localhost)';
+        elSecure.className = 'v ' + (window.isSecureContext ? 'ok' : 'bad');
+        log(`Origin=${location.origin}, UA=${navigator.userAgent}`);
+
+        const elVr = document.getElementById('st-vr');
+        const elAr = document.getElementById('st-ar');
+
+        if (!('xr' in navigator)) {
+          elVr.textContent = 'navigator.xr 未暴露';
+          elVr.className = 'v warn';
+          elAr.textContent = 'navigator.xr 未暴露';
+          elAr.className = 'v warn';
+          return;
+        }
+        try {
+          const vrOk = await navigator.xr.isSessionSupported('immersive-vr');
+          elVr.textContent = vrOk ? 'SUPPORTED ✅' : 'UNSUPPORTED';
+          elVr.className = 'v ' + (vrOk ? 'ok' : 'warn');
+        } catch (e) {
+          elVr.textContent = 'ERROR';
+          log('VR 检测异常: ' + e);
+        }
+        try {
+          const arOk = await navigator.xr.isSessionSupported('immersive-ar');
+          elAr.textContent = arOk ? 'SUPPORTED ✅' : 'UNSUPPORTED';
+          elAr.className = 'v ' + (arOk ? 'ok' : 'warn');
+        } catch (e) {
+          elAr.textContent = 'ERROR';
+          log('AR 检测异常: ' + e);
+        }
+      }
+
+      // FPS Counter
+      let frames = 0, lastT = performance.now();
+      function tickFps(now) {
+        frames++;
+        if (now - lastT >= 1000) {
+          const fps = Math.round((frames * 1000) / (now - lastT));
+          const elFps = document.getElementById('st-fps');
+          elFps.textContent = fps + ' FPS';
+          elFps.className = 'v ' + (fps >= 85 ? 'ok' : fps >= 55 ? 'warn' : 'bad');
+          frames = 0;
+          lastT = now;
+        }
+        requestAnimationFrame(tickFps);
+      }
+      requestAnimationFrame(tickFps);
+      probeEnvironment();
+
+      // HRTF Audio Probe
+      let ctx = null, panner = null, timer = null, playing = false;
+      function updateAzimuth(deg) {
+        document.getElementById('az-val').textContent = `${deg}° (${deg < 0 ? '偏左' : deg > 0 ? '偏右' : '正前方'} 2.4m)`;
+        if (panner && ctx) {
+          const rad = (deg * Math.PI) / 180;
+          panner.positionX.setTargetAtTime(Math.sin(rad) * 2.4, ctx.currentTime, 0.03);
+          panner.positionZ.setTargetAtTime(-Math.cos(rad) * 2.4, ctx.currentTime, 0.03);
+        }
+      }
+      document.getElementById('azimuth').addEventListener('input', (e) => updateAzimuth(Number(e.target.value)));
+
+      document.getElementById('btn-audio').addEventListener('click', async (e) => {
+        if (!ctx) {
+          ctx = new (window.AudioContext || window.webkitAudioContext)();
+          panner = ctx.createPanner();
+          panner.panningModel = 'HRTF';
+          panner.connect(ctx.destination);
+          updateAzimuth(Number(document.getElementById('azimuth').value));
+        }
+        await ctx.resume();
+        if (playing) {
+          clearInterval(timer);
+          playing = false;
+          e.target.textContent = '▶ 启动内置赛博节拍 + HRTF 空间探针';
+          log('已暂停 HRTF 空间音频探针');
+          return;
+        }
+        playing = true;
+        e.target.textContent = '⏸ 停止 HRTF 空间音频探针';
+        log('HRTF 空间音频已启动，请佩戴耳机拖动方位滑块测试左右空间定位！');
+        let step = 0;
+        const notes = [220, 261.63, 329.63, 392, 440, 523.25];
+        timer = setInterval(() => {
+          const now = ctx.currentTime;
+          const osc = ctx.createOscillator();
+          const g = ctx.createGain();
+          osc.type = step % 2 === 0 ? 'triangle' : 'sine';
+          osc.frequency.setValueAtTime(notes[step++ % notes.length], now);
+          g.gain.setValueAtTime(0.22, now);
+          g.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+          osc.connect(g);
+          g.connect(panner);
+          osc.start(now);
+          osc.stop(now + 0.3);
+        }, 260);
+      });
+
+      document.getElementById('btn-xr').addEventListener('click', async () => {
+        if (!('xr' in navigator)) {
+          log('当前上下文无 navigator.xr，请确认通过 adb reverse 访问 http://localhost:5173');
+          return;
+        }
+        try {
+          const mode = (await navigator.xr.isSessionSupported('immersive-ar')) ? 'immersive-ar' : 'immersive-vr';
+          const session = await navigator.xr.requestSession(mode);
+          log(`成功创建 ${mode} 会话！3 秒后自动优雅退出探针测试...`);
+          setTimeout(() => session.end(), 3000);
+        } catch (err) {
+          log('请求 WebXR 会话结果: ' + err.message);
+        }
+      });
+    </script>
+  </body>
+</html>

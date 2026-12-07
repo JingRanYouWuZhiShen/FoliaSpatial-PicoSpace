@@ -1,0 +1,35 @@
+{
+  "name": "@cyber-music/route-a-webspatial",
+  "private": true,
+  "version": "0.2.0",
+  "type": "module",
+  "description": "PICO Space Pro (PICO OS 6) 3D 全景音乐播放器 - 路线 A (WebSpatial + WebXR, 对标 Folia × Mineradio)",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0 --port 5173",
+    "dev:https": "vite --host 0.0.0.0 --port 5173 --mode https",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit && vite build",
+    "build:webspatial": "npm run build && npx webspatial-builder build --project=dist",
+    "preview": "vite preview --host 0.0.0.0 --port 5173"
+  },
+  "dependencies": {
+    "@react-three/drei": "^9.114.0",
+    "@react-three/fiber": "^8.17.10",
+    "@react-three/xr": "^6.2.3",
+    "@webspatial/core-sdk": "^1.0.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "three": "^0.169.0"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@types/three": "^0.169.0",
+    "@types/webxr": "^0.5.19",
+    "@vitejs/plugin-basic-ssl": "^1.1.0",
+    "@vitejs/plugin-react": "^4.3.3",
+    "@webspatial/builder": "^1.0.0",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.11"
+  }
+}

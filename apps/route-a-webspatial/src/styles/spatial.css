@@ -1,0 +1,291 @@
+/* =========================================================================
+   PICO OS 6 WebSpatial (Cloud Crystal 空间毛玻璃语言) & Folia 流光动态样式
+   ========================================================================= */
+
+:root {
+  --theme-primary: #38bdf8;
+  --theme-accent: #a855f7;
+  --theme-glow: #22d3ee;
+  --theme-deep: #050816;
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  font-family: 'Inter', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+  color: #f1f5f9;
+  user-select: none;
+}
+
+/* WebSpatial 共享空间透明底座适配 */
+html.is-spatial,
+html.is-spatial body {
+  background-color: transparent;
+  --xr-background-material: transparent;
+}
+
+.app-shell {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  background: radial-gradient(circle at 50% 25%, color-mix(in srgb, var(--theme-primary) 22%, #070b1e), var(--theme-deep) 78%);
+  transition: background 0.9s ease;
+}
+
+/* MR 混合现实预览态：透明化背景以模拟真实房间叠加效果 */
+.app-shell.mr-passthrough-preview {
+  background: radial-gradient(circle at 50% 35%, rgba(56, 189, 248, 0.08), rgba(15, 23, 42, 0.25));
+}
+
+.stage-canvas-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+}
+
+/* 顶部空间状态栏 (WebSpatial Z-depth 浮层) */
+.spatial-topbar {
+  position: absolute;
+  top: 18px;
+  left: 24px;
+  right: 24px;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  pointer-events: none;
+}
+
+.spatial-glass-pill {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 18px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.62);
+  backdrop-filter: blur(22px) saturate(160%);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  /* PICO OS 6 WebSpatial 原生空间材质与 Z 轴前推高度 */
+  --xr-background-material: translucent;
+  --xr-back: 28;
+}
+
+.brand-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--theme-glow);
+  box-shadow: 0 0 14px var(--theme-glow);
+}
+
+.weather-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pill-btn {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(30, 41, 59, 0.55);
+  color: #e2e8f0;
+  padding: 6px 13px;
+  border-radius: 999px;
+  font-size: 0.82rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.pill-btn:hover {
+  background: rgba(56, 189, 248, 0.22);
+  border-color: var(--theme-primary);
+  transform: translateY(-1px);
+}
+
+.pill-btn.active {
+  background: linear-gradient(135deg, color-mix(in srgb, var(--theme-primary) 75%, #0284c7), color-mix(in srgb, var(--theme-accent) 75%, #7e22ce));
+  border-color: rgba(255, 255, 255, 0.38);
+  color: #ffffff;
+  box-shadow: 0 0 18px color-mix(in srgb, var(--theme-primary) 45%, transparent);
+}
+
+/* 近场空间主控台 (Near-field Control Deck: 0.75m 黄金操控区映射) */
+.spatial-control-deck {
+  position: absolute;
+  bottom: 22px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 10;
+  width: min(920px, 94vw);
+  padding: 16px 24px;
+  border-radius: 26px;
+  background: rgba(12, 18, 36, 0.68);
+  backdrop-filter: blur(26px) saturate(180%);
+  -webkit-backdrop-filter: blur(26px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 22px 50px rgba(0, 0, 0, 0.52), 0 0 36px color-mix(in srgb, var(--theme-primary) 16%, transparent);
+  --xr-background-material: thick;
+  --xr-back: 48;
+}
+
+.deck-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+
+.track-meta {
+  min-width: 200px;
+  flex: 1;
+}
+
+.track-title {
+  font-size: 1.06rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: #f8fafc;
+}
+
+.track-sub {
+  font-size: 0.8rem;
+  color: #94a3b8;
+  margin-top: 2px;
+}
+
+.transport-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.play-btn-main {
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  border: none;
+  cursor: pointer;
+  font-size: 1.05rem;
+  color: #ffffff;
+  background: linear-gradient(135deg, var(--theme-primary), var(--theme-accent));
+  box-shadow: 0 0 22px color-mix(in srgb, var(--theme-primary) 55%, transparent);
+  transition: transform 0.18s ease;
+}
+
+.play-btn-main:hover {
+  transform: scale(1.08);
+}
+
+.xr-launch-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.xr-btn {
+  appearance: none;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.25), rgba(168, 85, 247, 0.25));
+  color: #f0f9ff;
+  padding: 8px 14px;
+  border-radius: 14px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.xr-btn:hover {
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.5), rgba(168, 85, 247, 0.5));
+  box-shadow: 0 0 18px rgba(56, 189, 248, 0.38);
+}
+
+.deck-progress-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.time-code {
+  font-size: 0.76rem;
+  font-variant-numeric: tabular-nums;
+  color: #94a3b8;
+  min-width: 42px;
+}
+
+.progress-slider {
+  flex: 1;
+  accent-color: var(--theme-primary);
+  cursor: pointer;
+}
+
+.deck-bottom-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  flex-wrap: wrap;
+}
+
+/* 内置 PICO Emulator 调试抽屉 (右上角悬浮) */
+.emulator-debug-drawer {
+  position: absolute;
+  top: 76px;
+  right: 24px;
+  z-index: 20;
+  width: min(370px, 90vw);
+  max-height: calc(100vh - 230px);
+  overflow-y: auto;
+  padding: 16px 18px;
+  border-radius: 20px;
+  background: rgba(9, 13, 28, 0.84);
+  backdrop-filter: blur(24px);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  box-shadow: 0 20px 44px rgba(0, 0, 0, 0.6);
+  font-size: 0.8rem;
+  --xr-background-material: regular;
+  --xr-back: 64;
+}
+
+.debug-kv {
+  display: flex;
+  justify-content: space-between;
+  padding: 5px 0;
+  border-bottom: 1px dashed rgba(148, 163, 184, 0.14);
+}
+
+.meter-bar-track {
+  height: 6px;
+  background: rgba(30, 41, 59, 0.9);
+  border-radius: 999px;
+  overflow: hidden;
+  margin-top: 4px;
+}
+
+.meter-bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--theme-primary), var(--theme-accent));
+  transition: width 0.06s linear;
+}
