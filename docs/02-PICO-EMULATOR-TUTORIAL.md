@@ -16,8 +16,17 @@ winget install OpenJS.NodeJS.LTS --source winget
 安装完成后重开一个终端验证：
 ```powershell
 node -v   # 应 >= v20.0.0
-npm -v
+npm.cmd -v
 ```
+
+> [!IMPORTANT]
+> **Windows PowerShell 常见报错修复（`禁止运行脚本 / npm.ps1 UnauthorizedAccess`）**
+> Windows 默认限制 PowerShell 执行 `.ps1` 脚本（会导致直接输入 `npm`、`pico-cli` 或 `.\scripts\*.ps1` 报 `PSSecurityException`）。
+> * **一劳永逸官方配置（推荐）**：在你的 PowerShell 中执行一次以下命令开启当前用户的本地脚本权限（输入 `Y` 确认）：
+>   ```powershell
+>   Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned
+>   ```
+> * **不想改策略时的替代写法**：把 `npm` 写成 `npm.cmd`（如 `npm.cmd install`、`npm.cmd run dev`），或直接双击/运行 `.\scripts\start-route-a.cmd`。
 
 ### 2. 安装 PICO Emulator（两种官方方式任选其一）
 
