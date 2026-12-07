@@ -1,25 +1,58 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "useDefineForClassFields": true,
-    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "experimentalDecorators": true,
+    "useDefineForClassFields": false,
     "module": "ESNext",
+    "lib": [
+      "ES2022",
+      "DOM",
+      "DOM.Iterable"
+    ],
     "skipLibCheck": true,
+    "strict": true,
+    "types": [
+      "node",
+      "webxr"
+    ],
     "moduleResolution": "bundler",
-    "allowImportingTsExtensions": true,
     "isolatedModules": true,
     "moduleDetection": "force",
-    "noEmit": true,
+    "allowJs": true,
     "jsx": "react-jsx",
-    "strict": true,
-    "noUnusedLocals": false,
-    "noUnusedParameters": false,
-    "noFallthroughCasesInSwitch": true,
-    "baseUrl": ".",
     "paths": {
-      "@player-core": ["../../packages/player-core/index.ts"],
-      "@player-core/*": ["../../packages/player-core/*"]
-    }
+      "@/*": [
+        "./src/*"
+      ],
+      "@folia/folium-source-kit": [
+        "./packages/folium-source-kit/src/index.ts"
+      ],
+      "@folia/folium": [
+        "./mods/folium.d.ts"
+      ],
+      "@folia/source-deps": [
+        "./dev/sources/sourceDeps.d.ts"
+      ]
+    },
+    "allowImportingTsExtensions": true,
+    "noEmit": true
   },
-  "include": ["src", "../../packages/player-core"]
+  "include": [
+    "src/**/*",
+    "shared/**/*",
+    "packages/folium-source-kit/**/*",
+    "mods/**/*"
+  ],
+  "exclude": [
+    "node_modules",
+    "dist",
+    "release",
+    "sync-server",
+    "original",
+    "sources",
+    "dist-mods",
+    "api",
+    "api-ts",
+    "electron"
+  ]
 }

@@ -1,13 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
-  <defs>
-    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#38bdf8" />
-      <stop offset="55%" stop-color="#8b5cf6" />
-      <stop offset="100%" stop-color="#050816" />
-    </radialGradient>
-  </defs>
-  <rect width="256" height="256" rx="56" fill="url(#glow)" />
-  <circle cx="128" cy="128" r="76" fill="none" stroke="#e0f2fe" stroke-width="6" stroke-dasharray="18 10" />
-  <circle cx="128" cy="128" r="46" fill="none" stroke="#22d3ee" stroke-width="8" />
-  <circle cx="128" cy="128" r="14" fill="#f8fafc" />
+<svg width="512" height="512" viewBox="0 0 512 512" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <!-- Background: black rounded square -->
+  <rect x="32" y="32" width="448" height="448" rx="112" fill="#000000"/>
+
+  <!-- Capital "F" stacked from a few rectangular blocks -->
+  <g fill="#FFFFFF">
+    <rect x="141" y="86" width="88" height="156" rx="10"/>
+    <rect x="241" y="86" width="150" height="84" rx="10"/>
+    <rect x="141" y="254" width="200" height="80" rx="10"/>
+    <rect x="141" y="346" width="88" height="80" rx="10"/>
+  </g>
 </svg>

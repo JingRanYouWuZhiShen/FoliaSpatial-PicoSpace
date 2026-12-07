@@ -17,6 +17,7 @@ pnpm-debug.log*
 # --- PICO Spatial SDK / Android Studio / Gradle (Route B) ---
 .gradle/
 build/
+!apps/route-a-webspatial/build/
 captures/
 .externalNativeBuild/
 .cxx/
