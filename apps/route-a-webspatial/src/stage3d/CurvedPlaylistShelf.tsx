@@ -51,7 +51,7 @@ export function CurvedPlaylistShelf({
   });
 
   return (
-    <group position={[0, 1.18, 0]}>
+    <group position={[0, 1.08, 0]}>
       <group ref={shelfGroupRef}>
         {tracks.map((track, idx) => {
           const angle = idx * ANGLE_STEP;
@@ -118,11 +118,12 @@ export function CurvedPlaylistShelf({
                 </group>
               )}
 
-              {/* 专辑标题与艺术家 MSDF 3D 标签 */}
+              {/* 专辑标题与艺术家 MSDF 3D 标签（留足双行标题间距避免重叠） */}
               <Text
-                position={[0, -0.3, 0.02]}
-                fontSize={0.042}
-                maxWidth={0.52}
+                position={[0, -0.28, 0.02]}
+                fontSize={0.04}
+                maxWidth={0.54}
+                lineHeight={1.25}
                 textAlign="center"
                 color={isSelected ? '#ffffff' : '#cbd5e1'}
                 anchorX="center"
@@ -131,8 +132,8 @@ export function CurvedPlaylistShelf({
                 {track.title}
               </Text>
               <Text
-                position={[0, -0.36, 0.02]}
-                fontSize={0.028}
+                position={[0, -0.405, 0.02]}
+                fontSize={0.027}
                 maxWidth={0.5}
                 textAlign="center"
                 color={track.palette.glow}

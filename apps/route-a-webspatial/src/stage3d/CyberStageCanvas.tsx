@@ -39,7 +39,7 @@ function NearFieldHologramDeck({
     <group position={[0, 0.92, -0.82]} rotation={[-0.28, 0, 0]}>
       {/* 半透明空间底座 */}
       <mesh>
-        <boxGeometry args={[0.78, 0.16, 0.016]} />
+        <boxGeometry args={[0.92, 0.16, 0.016]} />
         <meshStandardMaterial
           color="#0f172a"
           emissive={activeTrack.palette.primary}
@@ -77,13 +77,24 @@ function NearFieldHologramDeck({
       </group>
 
       {/* 下一首 */}
-      <group position={[0.22, 0, 0.014]}>
+      <group position={[0.19, 0, 0.014]}>
         <mesh onClick={() => onStepTrack(1)}>
           <boxGeometry args={[0.11, 0.08, 0.012]} />
           <meshStandardMaterial color="#1e293b" />
         </mesh>
-        <Text position={[0, 0, 0.01]} fontSize={0.032} color="#e2e8f0">
+        <Text position={[0, 0, 0.01]} fontSize={0.028} color="#e2e8f0">
           Next ⏭
+        </Text>
+      </group>
+
+      {/* 退出全景 XR (在全景空间内直接注视捏合即可退回共享空间窗口) */}
+      <group position={[0.33, 0, 0.014]}>
+        <mesh onClick={() => void picoXRStore.getState().session?.end()}>
+          <boxGeometry args={[0.11, 0.08, 0.012]} />
+          <meshStandardMaterial color="#3f1d2e" />
+        </mesh>
+        <Text position={[0, 0, 0.01]} fontSize={0.026} color="#fda4af">
+          Exit XR
         </Text>
       </group>
     </group>

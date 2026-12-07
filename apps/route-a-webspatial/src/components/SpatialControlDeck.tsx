@@ -40,10 +40,15 @@ export function SpatialControlDeck({
 
   const handleEnterVR = async () => {
     try {
+      const existing = picoXRStore.getState().session;
+      if (existing) {
+        await existing.end();
+        return;
+      }
       await picoXRStore.enterVR();
     } catch (err) {
       onXrError(
-        `无法开启全景 VR 会话: ${(err as Error).message}。若在 PICO Emulator 中测试，请确认已运行 .\\scripts\\pico-emulator-debug.ps1 connect 并通过 http://localhost:5173 访问。`
+        `无法开启全景 VR 会话: ${(err as Error).message}。若在 PICO Emulator 中测试，请确认已运行 .\\scripts\\pico-debug.cmd connect 并通过 http://localhost:5173 访问。`
       );
     }
   };
@@ -51,6 +56,11 @@ export function SpatialControlDeck({
   const handleEnterMR = async () => {
     onToggleMrPreview();
     try {
+      const existing = picoXRStore.getState().session;
+      if (existing) {
+        await existing.end();
+        return;
+      }
       if ('xr' in navigator && (await navigator.xr?.isSessionSupported('immersive-ar'))) {
         await picoXRStore.enterAR();
       }

@@ -36,13 +36,13 @@ export function SpatialLyricsWall({ lines, telemetry, palette }: SpatialLyricsWa
 
   useFrame((state) => {
     if (!stageRef.current) return;
-    // 随人声中频能量 (midEnergy) 产生细腻的空间呼吸感
+    // 随人声中频能量 (midEnergy) 产生细腻的空间呼吸感，高度抬升至 2.22m 彻底避开前景黑胶盘遮挡
     const breathe = Math.sin(state.clock.elapsedTime * 1.8) * 0.015 + telemetry.midEnergy * 0.035;
-    stageRef.current.position.y = 1.92 + breathe;
+    stageRef.current.position.y = 2.22 + breathe;
   });
 
   return (
-    <group ref={stageRef} position={[0, 1.92, -2.75]}>
+    <group ref={stageRef} position={[0, 2.22, -2.68]} rotation={[0.1, 0, 0]}>
       {visibleSlice.map(({ line, relOffset }) => {
         const isCurrent = relOffset === 0;
         const absOff = Math.abs(relOffset);

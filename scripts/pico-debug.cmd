@@ -77,15 +77,15 @@ call "%PICO_CLI%" emulator stop
 goto :eof
 
 :do_connect
-echo [1/2] Setting up ADB Reverse Tunnel (tcp:5173 -> tcp:5173)...
+echo [1/2] Setting up ADB Reverse Tunnel (tcp:5173 to tcp:5173)...
 "%ADB_EXE%" reverse tcp:5173 tcp:5173
-echo [2/2] Opening Route A in PICO Browser (http://localhost:5173/?pico_debug=1)...
-call "%PICO_CLI%" url launch --url "http://localhost:5173/?pico_debug=1"
-echo [DONE] Opened in PICO Browser. Inspect via PC Chrome at chrome://inspect/#devices
+echo [2/2] Opening Route A in PICO Browser via true localhost Secure Context...
+"%ADB_EXE%" shell am start -a android.intent.action.VIEW -d "http://localhost:5173/?pico_debug=1"
+echo [DONE] Opened http://localhost:5173 (WebXR Unlocked!). Inspect via PC Chrome at chrome://inspect/#devices
 goto :eof
 
 :do_webapp
-echo [1/2] Setting up ADB Reverse Tunnel (tcp:5173 -> tcp:5173)...
+echo [1/2] Setting up ADB Reverse Tunnel (tcp:5173 to tcp:5173)...
 "%ADB_EXE%" reverse tcp:5173 tcp:5173
 echo [2/2] Launching CyberMusicPlayer as Standalone WebSpatial App...
 call "%PICO_CLI%" url launch --manifest-url "http://localhost:5173/manifest.webmanifest"
@@ -94,7 +94,7 @@ goto :eof
 
 :do_sandbox
 "%ADB_EXE%" reverse tcp:5173 tcp:5173
-call "%PICO_CLI%" url launch --url "http://localhost:5173/emulator-sandbox.html"
+"%ADB_EXE%" shell am start -a android.intent.action.VIEW -d "http://localhost:5173/emulator-sandbox.html"
 goto :eof
 
 :do_logcat
