@@ -16,6 +16,7 @@ import * as playback from './PlaybackPage';
 import * as player from './PlayerPage';
 import * as remote from './RemotePage';
 import * as sources from './SourcesPage';
+import * as spatial from './SpatialPage';
 import * as storage from './StoragePage';
 
 // src/components/modal/settings/pages/index.ts
@@ -40,6 +41,7 @@ const PAGE_MODULES: Record<SettingsSectionId, PageModule> = {
     desktop,
     remote,
     graphics,
+    spatial,
     mods,
     developer,
 };

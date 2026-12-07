@@ -2889,10 +2889,11 @@ export default function App() {
 
             <AppOverlays model={appOverlaysModel} />
 
-            {/* PICO Space Pro (PICO OS 6) Route A: WebSpatial 悬浮舱 + 全景 3D WebXR (Diorama & 多主题) 舞台宿主 */}
+            {/* PICO Space Pro (PICO OS 6) Route A: WebXR 全景舞台宿主 */}
             <PicoSpatialHost
                 visualizerProps={visualizerRendererModel}
-                lyrics={commandPaletteContext.shared.lyrics}
+                isDaylight={isDaylight}
+                loopMode={effectiveLoopMode}
                 queue={playQueue}
                 currentSong={displaySong}
                 localSongs={localSongs}
@@ -2900,6 +2901,7 @@ export default function App() {
                 onPrevTrack={handlePrevTrack}
                 onNextTrack={handleNextTrack}
                 onSeekTime={seekMainAudio}
+                onToggleLoop={handleToggleLoopMode}
                 onPlaySong={(song, queue) => playSong(song, queue)}
                 onNavigateToPlayer={navigateToPlayer}
                 onSetVisualizerMode={(mode) => handleSetVisualizerMode(mode)}

@@ -23,13 +23,10 @@ if (
             window.location.replace(targetLocalUrl);
         })
         .catch(() => {
-            // 若尚未执行 scripts\pico-debug.cmd connect (adb reverse)，保留当前页并在联调 HUD 中提示
+            // 若尚未执行 scripts\pico-debug.cmd connect (adb reverse)，保留当前页
         });
 }
 
-if (typeof document !== 'undefined') {
-    document.documentElement.classList.add('folia-pico-spatial');
-}
 // First, so the debug overlay's console tab has the startup lines too - they are where a failure
 // to reach a library or restore a session shows up.
 installConsoleLogCapture();

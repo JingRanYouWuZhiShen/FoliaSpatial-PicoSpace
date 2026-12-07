@@ -34,11 +34,11 @@ export const isThemeGenerationSource = (value: unknown): value is ThemeGeneratio
 
 export const readStoredThemeGenerationSource = (): ThemeGenerationSource => {
     if (!isBrowser()) {
-        return 'cover';
+        return 'ai';
     }
 
     const storedValue = window.localStorage.getItem(THEME_GENERATION_SOURCE_KEY);
-    return isThemeGenerationSource(storedValue) ? storedValue : 'cover';
+    return isThemeGenerationSource(storedValue) ? storedValue : 'ai';
 };
 
 export const saveStoredThemeGenerationSource = (value: ThemeGenerationSource) => {
@@ -94,10 +94,10 @@ export const saveStoredThemeAutoSwitchEnabled = (enabled: boolean) => {
 
 export const readStoredThemeAutoGenerateEnabled = () => {
     if (!isBrowser()) {
-        return true;
+        return false;
     }
 
-    return window.localStorage.getItem(THEME_AUTO_GENERATE_KEY) !== 'false';
+    return window.localStorage.getItem(THEME_AUTO_GENERATE_KEY) === 'true';
 };
 
 export const saveStoredThemeAutoGenerateEnabled = (enabled: boolean) => {

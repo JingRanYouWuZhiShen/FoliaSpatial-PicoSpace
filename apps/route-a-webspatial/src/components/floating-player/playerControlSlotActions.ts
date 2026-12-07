@@ -1,6 +1,7 @@
-import { Captions, ChartBar, Crosshair, Heart, LayoutGrid, ListMusic, PanelsTopLeft, Pin, Repeat, Shuffle, SkipBack, SkipForward, Star, Timer, Volume2 } from 'lucide-react';
+import { Captions, ChartBar, Crosshair, Glasses, Heart, LayoutGrid, ListMusic, PanelsTopLeft, Pin, Repeat, Shuffle, SkipBack, SkipForward, Star, Timer, Volume2 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { PlayerControlSlotActionId } from '../../types/playerControlSlots';
+import { usePicoSpatialStore } from '../../spatial/usePicoSpatialStore';
 import { noteLoopButtonPress } from '../../services/ponder/loopShuffleHint';
 import { loopModeIcon, loopModeLabelName } from '../shared/loopModeDisplay';
 import { openSongNotePin } from '../song-notes/songNotePin';
@@ -72,6 +73,7 @@ export const PLAYER_CONTROL_SLOT_OPTIONS: readonly { id: PlayerControlSlotAction
     { id: 'add-to-playlist', icon: Star, labelKey: 'options.playerControlSlotAction_addToPlaylist' },
     { id: 'subtitles', icon: Captions, labelKey: 'options.playerControlSlotAction_subtitles' },
     { id: 'lyric-style', icon: LayoutGrid, labelKey: 'options.playerControlSlotAction_lyricStyle' },
+    { id: 'spatial-xr', icon: Glasses, labelKey: 'options.playerControlSlotAction_spatialXr' },
 ];
 
 /**
@@ -93,6 +95,7 @@ export const PLAYER_CONTROL_SLOT_COMMAND_IDS: Readonly<Record<Exclude<PlayerCont
     'add-to-playlist': 'playback-add-to-playlist',
     subtitles: 'settings-subtitles',
     'lyric-style': 'visualizer-picker',
+    'spatial-xr': 'spatial-toggle',
 };
 
 /** 命令 id 反查槽位动作；不是任何槽位动作的命令返回 null。 */
@@ -232,6 +235,15 @@ export const resolvePlayerControlSlot = (
                 labelKey: option?.labelKey ?? 'options.playerControlSlotAction_lyricStyle',
             };
         }
+        case 'spatial-xr':
+            return {
+                icon: Glasses,
+                filled: false,
+                active: usePicoSpatialStore.getState().xrMode !== 'none',
+                disabled: !context.canInvokeCommandById(PLAYER_CONTROL_SLOT_COMMAND_IDS['spatial-xr']),
+                onActivate: () => context.invokeCommandById(PLAYER_CONTROL_SLOT_COMMAND_IDS['spatial-xr']),
+                labelKey: 'options.playerControlSlotAction_spatialXr',
+            };
         case 'lyrics-timeline':
         default:
             return {

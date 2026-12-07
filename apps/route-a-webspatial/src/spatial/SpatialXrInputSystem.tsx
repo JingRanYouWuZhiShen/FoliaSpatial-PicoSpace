@@ -5,8 +5,14 @@ import * as THREE from 'three';
 // src/spatial/SpatialXrInputSystem.tsx
 // PICO OS 6 眼动注视 (Eye Gaze) + 双指捏合 (Hand Pinch) + 6DoF 手柄射线交互系统，同时兼容桌面鼠标点击。
 
+export interface SpatialHitInfo {
+    point: THREE.Vector3;
+    uv?: THREE.Vector2;
+    object: THREE.Object3D;
+}
+
 export interface SpatialTargetCallbacks {
-    onClick?: () => void;
+    onClick?: (hit?: SpatialHitInfo) => void;
     onHoverChange?: (hovered: boolean) => void;
 }
 
@@ -26,14 +32,14 @@ const SpatialInputContext = createContext<SpatialInputRegistry | null>(null);
 let targetSeq = 0;
 
 type SpatialInteractiveMeshProps = ThreeElements['mesh'] & {
-    onSpatialClick?: () => void;
+    onSpatialClick?: (hit?: SpatialHitInfo) => void;
     onSpatialHoverChange?: (hovered: boolean) => void;
     children?: React.ReactNode;
 };
 
 /**
- * 空间可交互 Mesh：在桌面/共享空间模式下响应鼠标悬停与点击，
- * 在 WebXR Full Space 模式下自动接入眼动 Gaze / 手势射线投射与双指捏合 (select) 事件。
+ * 空间可交互 Mesh：在桌面/预览模式下响应鼠标悬停与点击，
+ * 在 WebXR 模式下自动接入眼动 Gaze / 手势射线投射与双指捏合 (select) 事件。
  */
 export const SpatialInteractiveMesh: React.FC<SpatialInteractiveMeshProps> = ({
     onSpatialClick,
@@ -56,7 +62,7 @@ export const SpatialInteractiveMesh: React.FC<SpatialInteractiveMeshProps> = ({
         if (!registry || !mesh) return undefined;
         const id = idRef.current;
         registry.register(id, mesh, {
-            onClick: () => callbacksRef.current.onClick?.(),
+            onClick: (hit) => callbacksRef.current.onClick?.(hit),
             onHoverChange: (hovered) => callbacksRef.current.onHoverChange?.(hovered),
         });
         return () => {
@@ -77,7 +83,11 @@ export const SpatialInteractiveMesh: React.FC<SpatialInteractiveMeshProps> = ({
             }}
             onClick={(e) => {
                 e.stopPropagation();
-                onSpatialClick?.();
+                onSpatialClick?.({
+                    point: e.point.clone(),
+                    uv: e.uv ? e.uv.clone() : undefined,
+                    object: e.object,
+                });
             }}
             {...meshProps}
         >
@@ -97,6 +107,15 @@ const _rayQuat = new THREE.Quaternion();
 const _reticleLook = new THREE.Vector3();
 const _linePoints = new Float32Array(6);
 
+const isObjectTreeVisible = (obj: THREE.Object3D): boolean => {
+    let cur: THREE.Object3D | null = obj;
+    while (cur) {
+        if (!cur.visible) return false;
+        cur = cur.parent;
+    }
+    return true;
+};
+
 export const SpatialXrInputProvider: React.FC<SpatialXrInputProviderProps> = ({
     accentColor,
     children,
@@ -104,6 +123,7 @@ export const SpatialXrInputProvider: React.FC<SpatialXrInputProviderProps> = ({
     const { gl } = useThree();
     const targetsRef = useRef<Map<string, RegisteredTarget>>(new Map());
     const hoveredIdRef = useRef<string | null>(null);
+    const lastHoveredHitRef = useRef<SpatialHitInfo | undefined>(undefined);
     const raycasterRef = useRef(new THREE.Raycaster());
     const reticleGroupRef = useRef<THREE.Group>(null);
     const reticleRingMatRef = useRef<THREE.MeshBasicMaterial>(null);
@@ -137,6 +157,7 @@ export const SpatialXrInputProvider: React.FC<SpatialXrInputProviderProps> = ({
         unregister: (id) => {
             if (hoveredIdRef.current === id) {
                 hoveredIdRef.current = null;
+                lastHoveredHitRef.current = undefined;
             }
             targetsRef.current.delete(id);
         },
@@ -161,7 +182,7 @@ export const SpatialXrInputProvider: React.FC<SpatialXrInputProviderProps> = ({
         const handleXrSelect = (event: XRInputSourceEvent) => {
             const objects: THREE.Object3D[] = [];
             targetsRef.current.forEach(entry => {
-                if (entry.object.visible) objects.push(entry.object);
+                if (isObjectTreeVisible(entry.object)) objects.push(entry.object);
             });
             if (objects.length === 0) return;
 
@@ -173,21 +194,25 @@ export const SpatialXrInputProvider: React.FC<SpatialXrInputProviderProps> = ({
                 rc.ray.direction.copy(_rayDir);
                 const hits = rc.intersectObjects(objects, true);
                 if (hits.length > 0) {
-                    let node: THREE.Object3D | null = hits[0].object;
+                    const topHit = hits[0];
+                    let node: THREE.Object3D | null = topHit.object;
                     while (node && !node.userData?.__spatialTargetId) {
                         node = node.parent;
                     }
                     const hitId = node?.userData?.__spatialTargetId as string | undefined;
                     if (hitId) {
-                        targetsRef.current.get(hitId)?.callbacks.onClick?.();
+                        targetsRef.current.get(hitId)?.callbacks.onClick?.({
+                            point: topHit.point.clone(),
+                            uv: topHit.uv ? topHit.uv.clone() : undefined,
+                            object: topHit.object,
+                        });
                         return;
                     }
                 }
             }
 
-            // Fallback: 若事件瞬间射线与上一帧 Gaze 悬停目标一致，直接触发当前注视目标
             if (hoveredIdRef.current) {
-                targetsRef.current.get(hoveredIdRef.current)?.callbacks.onClick?.();
+                targetsRef.current.get(hoveredIdRef.current)?.callbacks.onClick?.(lastHoveredHitRef.current);
             }
         };
 
@@ -230,7 +255,6 @@ export const SpatialXrInputProvider: React.FC<SpatialXrInputProviderProps> = ({
         const refSpace = state.gl.xr.getReferenceSpace();
         if (!session || !refSpace) return;
 
-        // 优先取 tracked-pointer (手势射线/手柄)，其次取 gaze (眼动追踪)，最后回退头显正前视线
         let hasRay = false;
         let isTrackedPointer = false;
         for (const source of session.inputSources) {
@@ -253,11 +277,12 @@ export const SpatialXrInputProvider: React.FC<SpatialXrInputProviderProps> = ({
 
         const objects: THREE.Object3D[] = [];
         targetsRef.current.forEach(entry => {
-            if (entry.object.visible) objects.push(entry.object);
+            if (isObjectTreeVisible(entry.object)) objects.push(entry.object);
         });
 
         let nextHoveredId: string | null = null;
         let hitPoint: THREE.Vector3 | null = null;
+        let nextHitInfo: SpatialHitInfo | undefined;
 
         if (objects.length > 0) {
             const rc = raycasterRef.current;
@@ -267,14 +292,22 @@ export const SpatialXrInputProvider: React.FC<SpatialXrInputProviderProps> = ({
             rc.ray.direction.copy(_rayDir);
             const hits = rc.intersectObjects(objects, true);
             if (hits.length > 0) {
-                hitPoint = hits[0].point;
-                let node: THREE.Object3D | null = hits[0].object;
+                const topHit = hits[0];
+                hitPoint = topHit.point;
+                let node: THREE.Object3D | null = topHit.object;
                 while (node && !node.userData?.__spatialTargetId) {
                     node = node.parent;
                 }
                 nextHoveredId = (node?.userData?.__spatialTargetId as string | undefined) ?? null;
+                nextHitInfo = {
+                    point: topHit.point.clone(),
+                    uv: topHit.uv ? topHit.uv.clone() : undefined,
+                    object: topHit.object,
+                };
             }
         }
+
+        lastHoveredHitRef.current = nextHitInfo;
 
         if (nextHoveredId !== hoveredIdRef.current) {
             if (hoveredIdRef.current) {
@@ -286,18 +319,17 @@ export const SpatialXrInputProvider: React.FC<SpatialXrInputProviderProps> = ({
             hoveredIdRef.current = nextHoveredId;
         }
 
-        // 绘制空间注视准星 (Reticle)：命中可交互控件时高亮吸附，平时极淡避免遮挡歌词
         if (reticle && reticleRingMatRef.current) {
             reticle.visible = true;
             if (hitPoint) {
                 reticle.position.copy(hitPoint).addScaledVector(_rayDir, -0.008);
-                reticle.scale.setScalar(1.35);
-                reticleRingMatRef.current.opacity = 0.95;
+                reticle.scale.setScalar(1.3);
+                reticleRingMatRef.current.opacity = 0.92;
                 reticleRingMatRef.current.color.set(accentColor);
             } else {
                 reticle.position.copy(_rayOrigin).addScaledVector(_rayDir, 1.8);
-                reticle.scale.setScalar(0.7);
-                reticleRingMatRef.current.opacity = 0.22;
+                reticle.scale.setScalar(0.68);
+                reticleRingMatRef.current.opacity = 0.2;
                 reticleRingMatRef.current.color.set('#e2e8f0');
             }
             state.camera.getWorldPosition(_reticleLook);
@@ -322,7 +354,6 @@ export const SpatialXrInputProvider: React.FC<SpatialXrInputProviderProps> = ({
     return (
         <SpatialInputContext.Provider value={registry}>
             {children}
-            {/* 空间眼动/手柄注视准星 */}
             <group ref={reticleGroupRef} visible={false} renderOrder={999}>
                 <mesh>
                     <ringGeometry args={[0.008, 0.015, 24]} />
@@ -337,7 +368,6 @@ export const SpatialXrInputProvider: React.FC<SpatialXrInputProviderProps> = ({
                     />
                 </mesh>
             </group>
-            {/* 手势/手柄命中空间按钮时的细微指示光束 */}
             <primitive object={laserObj.line} />
         </SpatialInputContext.Provider>
     );

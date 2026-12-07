@@ -1,61 +1,54 @@
-# Folia Spatial for PICO Space Pro (PICO OS 6 · Route A)
+# Folia for PICO Space Pro (PICO OS 6 · Route A)
 
-基于官方开源音乐播放器 **Folia (`chthollyphile/folia-major` v0.8.2)** 深度移植的 **PICO Space Pro (PICO OS 6)** 路线 A（**WebSpatial + WebXR**）全景 3D 空间动态歌词播放器。
+基于官方开源音乐播放器 **Folia (`chthollyphile/folia-major` v0.8.2)** 移植的 **PICO Space Pro (PICO OS 6)** 路线 A（**WebSpatial + WebXR**）版本。
 
-完整保留原版 Folia 的 **18 套全屏动态歌词主题**（镜台 `Diorama`、浮名 `Fume`、绘光 `Lumiere`、雾笺 `Nebbia`、心象 `Cadenza`、云阶 `Partita`、倾诉 `Tilt`、时计 `Pendolo`、商籁 `Sonnet`、凝彩 `Tempera`、群唱 `Cappella`、莫奈 `Monet`、花火 `Hanabi`、町景 `Machi` 等）、**多格式逐字歌词引擎**（`.ttml` / `.yrc` / `.qrc` / `.krc` / `.lrc` / `.vtt`）、**OKLab 专辑封面动态情绪取色**以及 **Navidrome / 在线音源体系**，并针对 PICO Space Pro 头显完成双空间形态升级：
+保持原版 Folia 全部设置、操作、默认项与 18 套动态歌词渲染器不变，仅在原版体系内无缝接入 PICO 空间适配：
 
-* **Shared Space（共享空间毛玻璃应用态）**：集成 PICO OS 6 WebSpatial 空间材质背板与顶部可折叠 **`Folia Spatial` 空间悬浮舱**。
-* **Full Space（360° 全景 WebXR 剧场 & MR 透视房间）**：
-  * **原版 3D 镜台 (`Diorama`) 防眩晕世界反向运镜**：绝不强行摇晃头显相机（水平锁平零横滚），由 3D 点云走廊、心象叠加辉光逐字栅格与灵魂出窍漂移副本平滑流淌至用户正前方 `3.2m` 黄金视距；支持 **「🌊 防眩晕反向流淌」** 与 **「⚓ 零位移定轴凝视」** 一键切换。
-  * **5 大真 3D 空间歌词主题切换**：在全景 VR/MR 内直接通过眼动注视 + 双指捏合（Gaze + Pinch）切换 `镜台 Diorama`、`倾诉 Tilt`、`绘光 Lumiere`、`时计 Pendolo`、`心象 Cadenza`。
-  * **跨端 OPFS 本地无损曲库桥接**：突破移动端/头显 Chromium 无 `showDirectoryPicker` 的限制，支持直接多选导入 `.flac` / `.wav` / `.mp3` / `.m4a` + `.ttml` / `.yrc` / `.qrc` / `.krc` / `.lrc` 并持久化至 OPFS，开箱自动提取封面 OKLab 动态色板。
+* **原生入口与设置**：
+  * **设置页**：`设置 → 界面 → 空间`，按 Folia 原版套件风格提供全景模式开关、`VR / MR` 环境切换与 3D 镜台运镜（`跟随 / 固定`）。
+  * **底部播控胶囊**：悬停/轻点底部胶囊浮岛中的 `全景模式` 图标（支持在 `设置 → 播放页 → 进度条按钮` 中拖入主/副槽位）或通过命令面板（`Ctrl+K` / `S`）一键进出全景。
+* **全景 WebXR（VR / MR）舞台**：
+  * 歌词样式为 `镜台 (Diorama)` 时，以水平锁平的防眩晕反向运镜直接运行原版 3D `DioramaScene`；其余 17 套歌词样式与着色器背景通过 WebXR 帧中继实时投射至空间微曲巨幕。
+  * 全景底部播控条复刻 Folia 原版三段式结构（左侧 `NowPlayingToast` 胶囊、居中 `FloatingPlayerControls` 播控胶囊与进度条、右侧 `PanelHandle` 圆形面板开关及展开后的样式/背景/队列面板），支持眼动注视 + 双指捏合及 6DoF 射线操作。
+* **本地曲库 OPFS 兼容**：在 PICO 浏览器缺少 `showDirectoryPicker` 时自动回退至 OPFS 持久化，直接沿用 Folia 原生本地音乐导入流程。
 
 ---
 
-## 🗺️ 目录结构
+## 目录结构
 
 ```text
 CyberMusicPlayer/
-├── docs/                              # 📚 平台规范、PICO 模拟器联调与验收手册
-│   ├── 01-PLATFORM-AND-REFERENCES.md  # PICO Space Pro 硬件人机工学与模块对照表
-│   ├── 02-PICO-EMULATOR-TUTORIAL.md   # PICO OS 6 模拟器 adb reverse 安全上下文联调教程
-│   ├── 03-VERSION-ISOLATION-GUIDE.md  # Git 分支/里程碑 Tag 隔离与一键安全回溯指南
-│   ├── 04-ROUTE-A-TO-B-MIGRATION.md   # 路线 A -> 路线 B (PICO Spatial SDK Kotlin) 演进蓝图
-│   └── 05-USER-TEST-CHECKLIST.md      # Folia Spatial 桌面与 PICO 模拟器分步验收清单
-├── scripts/                           # 🛠️ F 盘隔离工具链一键启动、联调与快照脚本
-│   ├── start-route-a.cmd              # 一键启动路线 A Folia Spatial 开发服务 (端口 5173)
-│   ├── pico-debug.cmd                 # PICO Emulator 启动、adb reverse 隧道与拉起浏览器
-│   ├── env-check.ps1                  # 开发环境与模拟器工具链自检
-│   └── snapshot.ps1                   # 免配 Git PATH 的一键版本快照与回滚脚本
+├── docs/                              # 平台规范、PICO 模拟器联调与验收手册
+│   ├── 01-PLATFORM-AND-REFERENCES.md
+│   ├── 02-PICO-EMULATOR-TUTORIAL.md
+│   ├── 03-VERSION-ISOLATION-GUIDE.md
+│   ├── 04-ROUTE-A-TO-B-MIGRATION.md
+│   └── 05-USER-TEST-CHECKLIST.md
+├── scripts/                           # F 盘工具链启动、联调与快照脚本
+│   ├── start-route-a.cmd              # 启动路线 A 开发服务 (端口 5173)
+│   ├── pico-debug.cmd                 # PICO 模拟器 adb reverse 隧道与打开页面
+│   ├── env-check.ps1                  # 环境自检
+│   └── snapshot.ps1                   # Git 快照与回滚
 └── apps/
-    ├── route-a-webspatial/            # 🚀 【当前主线：路线 A】Folia v0.8.2 + WebSpatial + WebXR 全景空间版
-    │   └── src/spatial/               # 🥽 PICO 空间核心层 (防眩晕 Diorama 世界运镜、多主题 3D 舞台、眼手交互、OPFS 无损桥接)
-    └── route-b-pico-spatial/          # 📦 【后续预留：路线 B】PICO Spatial SDK (Kotlin 原生容器演进区)
+    ├── route-a-webspatial/            # 路线 A：Folia v0.8.2 + PICO WebXR 移植版
+    │   └── src/spatial/               # PICO WebXR 舞台、Folia 3D 播控、帧中继与 OPFS 兼容层
+    └── route-b-pico-spatial/          # 路线 B：PICO Spatial SDK (Kotlin) 预留目录
 ```
 
 ---
 
-## ⚡ 快速启动与 PICO OS 6 模拟器联调
+## 快速启动与联调
 
-### 1. 启动 Folia Spatial 开发服务器（端口 `5173`）
-在项目根目录直接运行：
-```powershell
-.\scripts\start-route-a.cmd
-```
-* **PC 桌面浏览器先行体验**：打开 `http://localhost:5173`，点击顶部空间胶囊的 **「🎵 空间逐字演示曲」** 即可一键体验无损 WAV + 动态封面 OKLab 取色 + Apple Music 级逐字双语 `.ttml` 辉光/灵魂出窍跟唱，或点击 **「🪐 3D 舞台预览」** 拖拽鼠标 360° 环视空间剧场。
-
-### 2. 一键连接 PICO OS 6 空间模拟器 (`emulator-5554`)
-保持 `start-route-a.cmd` 运行，在另一终端执行：
-```powershell
-.\scripts\pico-debug.cmd connect
-```
-脚本会自动建立 `adb reverse tcp:5173 tcp:5173` 安全隧道并在 PICO 空间浏览器打开 `http://localhost:5173/?pico_debug=1`（完整解锁 `navigator.xr` 全景 VR/MR 与 OPFS 无损持久化曲库）。
-
----
-
-## ⏪ 版本快照与安全回溯
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\snapshot.ps1 list
-powershell -ExecutionPolicy Bypass -File .\scripts\snapshot.ps1 save -Tag "v0.3.x-note" -Message "保存进度快照"
-```
+1. 启动开发服务器（端口 `5173`）：
+   ```powershell
+   .\scripts\start-route-a.cmd
+   ```
+2. 桌面浏览器访问 `http://localhost:5173`，或连接 PICO OS 6 模拟器：
+   ```powershell
+   .\scripts\pico-debug.cmd connect
+   ```
+3. 版本快照：
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\scripts\snapshot.ps1 list
+   powershell -ExecutionPolicy Bypass -File .\scripts\snapshot.ps1 save -Tag "v0.3.x" -Message "保存进度"
+   ```

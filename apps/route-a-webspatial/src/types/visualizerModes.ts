@@ -42,7 +42,7 @@ export const BUILTIN_VISUALIZER_BACKGROUND_MODES = [
     'url',
 ] as const;
 
-export const DEFAULT_VISUALIZER_MODE: VisualizerMode = 'diorama';
+export const DEFAULT_VISUALIZER_MODE: VisualizerMode = 'classic';
 export const DEFAULT_VISUALIZER_BACKGROUND_MODE: VisualizerBackgroundMode = 'latent';
 
 const VISUALIZER_MODE_SET: ReadonlySet<string> = new Set(BUILTIN_VISUALIZER_MODES);

@@ -20,7 +20,8 @@ export type PlayerControlSlotActionId =
     | 'mark-moment'
     | 'add-to-playlist'
     | 'subtitles'
-    | 'lyric-style';
+    | 'lyric-style'
+    | 'spatial-xr';
 
 export const PLAYER_CONTROL_SLOT_ACTION_IDS: readonly PlayerControlSlotActionId[] = [
     'loop',
@@ -38,6 +39,7 @@ export const PLAYER_CONTROL_SLOT_ACTION_IDS: readonly PlayerControlSlotActionId[
     'add-to-playlist',
     'subtitles',
     'lyric-style',
+    'spatial-xr',
 ];
 
 /** 默认保持改动前的样子：循环模式 + 歌词时间轴。 */
@@ -56,6 +58,7 @@ export const DEFAULT_CAPSULE_ISLAND: readonly PlayerControlSlotActionId[] = [
     'subtitles',
     'mark-moment',
     'lyric-style',
+    'spatial-xr',
 ];
 
 export const isPlayerControlSlotActionId = (value: unknown): value is PlayerControlSlotActionId => (
