@@ -1,17 +1,16 @@
 @echo off
-chcp 65001 >nul
 setlocal
 
 REM =========================================================================
-REM PICO Emulator (PICO OS 6 v6.3.0) 一键联调批处理入口 (100% 绑定 F 盘工具仓)
-REM 无需修改 PowerShell 执行策略，直接在 PowerShell 或 CMD 运行:
+REM PICO Emulator (PICO OS 6 v6.3.0) Debug Entry (100% Bound to F: Drive)
+REM Usage:
 REM   .\scripts\pico-debug.cmd status
+REM   .\scripts\pico-debug.cmd doctor
 REM   .\scripts\pico-debug.cmd emulator-start
 REM   .\scripts\pico-debug.cmd emulator-stop
 REM   .\scripts\pico-debug.cmd connect
 REM   .\scripts\pico-debug.cmd launch-webapp
 REM   .\scripts\pico-debug.cmd open-sandbox
-REM   .\scripts\pico-debug.cmd doctor
 REM   .\scripts\pico-debug.cmd logcat
 REM =========================================================================
 
@@ -35,66 +34,70 @@ set "PICO_CLI=%DEVTOOLS%\npm-global\pico-cli.cmd"
 set "ACTION=%~1"
 if "%ACTION%"=="" set "ACTION=status"
 
-if /I "%ACTION%"=="status" (
-    echo ============================================================
-    echo   CyberMusicPlayer F 盘空间开发工具仓状态 [%DEVTOOLS%]
-    echo ============================================================
-    echo [OK] PICO_HOME    : %PICO_HOME%
-    echo [OK] ANDROID_HOME : %ANDROID_HOME%
-    echo [OK] AVD 存储实体 : %DEVTOOLS%\PicoAvd ^(Pico_Emulator_6_3^)
-    call "%PICO_CLI%" --version
-    call "%PICO_CLI%" emulator status
-    echo --- ADB Reverse 端口映射 ---
-    "%ADB_EXE%" reverse --list
-    goto :eof
-)
+if /I "%ACTION%"=="status" goto :do_status
+if /I "%ACTION%"=="doctor" goto :do_doctor
+if /I "%ACTION%"=="emulator-start" goto :do_start
+if /I "%ACTION%"=="emulator-stop" goto :do_stop
+if /I "%ACTION%"=="connect" goto :do_connect
+if /I "%ACTION%"=="launch-webapp" goto :do_webapp
+if /I "%ACTION%"=="open-sandbox" goto :do_sandbox
+if /I "%ACTION%"=="logcat" goto :do_logcat
 
-if /I "%ACTION%"=="doctor" (
-    call "%PICO_CLI%" emulator doctor
-    goto :eof
-)
+echo Unknown action: %ACTION%
+echo Available: status ^| doctor ^| emulator-start ^| emulator-stop ^| connect ^| launch-webapp ^| open-sandbox ^| logcat
+goto :eof
 
-if /I "%ACTION%"=="emulator-start" (
-    echo [PICO] 正在从 F 盘启动 PICO OS 6 空间模拟器 ^(Pico_Emulator_6_3^)...
-    call "%PICO_CLI%" emulator start --avd Pico_Emulator_6_3
-    goto :eof
-)
+:do_status
+echo ============================================================
+echo   CyberMusicPlayer F-Drive DevTools Status [%DEVTOOLS%]
+echo ============================================================
+echo [OK] PICO_HOME    : %PICO_HOME%
+echo [OK] ANDROID_HOME : %ANDROID_HOME%
+echo [OK] AVD Storage  : %DEVTOOLS%\PicoAvd (Pico_Emulator_6_3)
+call "%PICO_CLI%" --version
+call "%PICO_CLI%" emulator status
+echo --- Active ADB Devices ---
+"%ADB_EXE%" devices
+echo --- Active ADB Reverse Tunnels ---
+"%ADB_EXE%" reverse --list
+goto :eof
 
-if /I "%ACTION%"=="emulator-stop" (
-    echo [PICO] 正在关闭运行中的 PICO 空间模拟器...
-    call "%PICO_CLI%" emulator stop
-    goto :eof
-)
+:do_doctor
+call "%PICO_CLI%" emulator doctor
+goto :eof
 
-if /I "%ACTION%"=="connect" (
-    echo [1/2] 正在通过 F 盘 ADB 建立安全上下文隧道 ^(tcp:5173 -^> tcp:5173^)...
-    "%ADB_EXE%" reverse tcp:5173 tcp:5173
-    echo [2/2] 正在唤醒 PICO OS 6 模拟器空间浏览器打开 http://localhost:5173/?pico_debug=1 ...
-    call "%PICO_CLI%" url launch --url "http://localhost:5173/?pico_debug=1"
-    echo [完成] 已在模拟器浏览器打开路线 A！在宿主机 Chrome 访问 chrome://inspect/#devices 可远程断点调试。
-    goto :eof
-)
+:do_start
+echo [PICO] Starting PICO OS 6 Spatial Emulator from F: drive (Pico_Emulator_6_3)...
+call "%PICO_CLI%" emulator start --avd Pico_Emulator_6_3
+goto :eof
 
-if /I "%ACTION%"=="launch-webapp" (
-    echo [1/2] 正在通过 F 盘 ADB 建立安全上下文隧道 ^(tcp:5173 -^> tcp:5173^)...
-    "%ADB_EXE%" reverse tcp:5173 tcp:5173
-    echo [2/2] 正在以 PICO OS 6 独立空间 WebSpatial 应用形态启动 manifest.webmanifest ...
-    call "%PICO_CLI%" url launch --manifest-url "http://localhost:5173/manifest.webmanifest"
-    echo [完成] 已以独立空间应用形态拉起 CyberMusicPlayer！
-    goto :eof
-)
+:do_stop
+echo [PICO] Stopping running PICO Spatial Emulator...
+call "%PICO_CLI%" emulator stop
+goto :eof
 
-if /I "%ACTION%"=="open-sandbox" (
-    "%ADB_EXE%" reverse tcp:5173 tcp:5173
-    call "%PICO_CLI%" url launch --url "http://localhost:5173/emulator-sandbox.html"
-    goto :eof
-)
+:do_connect
+echo [1/2] Setting up ADB Reverse Tunnel (tcp:5173 -> tcp:5173)...
+"%ADB_EXE%" reverse tcp:5173 tcp:5173
+echo [2/2] Opening Route A in PICO Browser (http://localhost:5173/?pico_debug=1)...
+call "%PICO_CLI%" url launch --url "http://localhost:5173/?pico_debug=1"
+echo [DONE] Opened in PICO Browser. Inspect via PC Chrome at chrome://inspect/#devices
+goto :eof
 
-if /I "%ACTION%"=="logcat" (
-    echo [Logcat] 正在监听 PICO Emulator WebXR / Chromium 日志 ^(按 Ctrl+C 退出^)...
-    "%ADB_EXE%" logcat -v time chromium:V WebSpatial:V PicoBrowser:V *:S
-    goto :eof
-)
+:do_webapp
+echo [1/2] Setting up ADB Reverse Tunnel (tcp:5173 -> tcp:5173)...
+"%ADB_EXE%" reverse tcp:5173 tcp:5173
+echo [2/2] Launching CyberMusicPlayer as Standalone WebSpatial App...
+call "%PICO_CLI%" url launch --manifest-url "http://localhost:5173/manifest.webmanifest"
+echo [DONE] Launched WebSpatial Standalone App.
+goto :eof
 
-echo 未知参数: %ACTION%
-echo 可用参数: status ^| emulator-start ^| emulator-stop ^| connect ^| launch-webapp ^| open-sandbox ^| doctor ^| logcat
+:do_sandbox
+"%ADB_EXE%" reverse tcp:5173 tcp:5173
+call "%PICO_CLI%" url launch --url "http://localhost:5173/emulator-sandbox.html"
+goto :eof
+
+:do_logcat
+echo [Logcat] Streaming PICO Emulator WebXR / Chromium logs (Press Ctrl+C to stop)...
+"%ADB_EXE%" logcat -v time chromium:V WebSpatial:V PicoBrowser:V *:S
+goto :eof
