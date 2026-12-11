@@ -8,6 +8,8 @@ import { webSourcePlugin } from './dev/sources/webSourcePlugin.mjs';
 import { icuFoliaDataPlugin } from './dev/icuFolia/icuFoliaDataPlugin.mjs';
 import { nebbiaStrokesPlugin } from './dev/nebbia/nebbiaStrokesPlugin.mjs';
 import { normalizeBuildCommit, resolveBuildKind, resolveBuildRepo, resolveDevBuildKindOverride } from './dev/build/buildIdentity.mjs';
+import { resolveLocalHttpsCert } from './dev/https/localHttpsCert.mjs';
+import { neteaseWebApiPlugin } from './dev/netease/neteaseWebApiPlugin.mjs';
 import { VitePWA } from 'vite-plugin-pwa';
 import { execSync } from 'child_process';
 import { createHash } from 'crypto';
@@ -204,6 +206,11 @@ export default async function viteConfig(_config: ConfigEnv): Promise<UserConfig
     .digest('hex')
     .slice(0, 12)}`;
 
+  const isHttpsMode = _config.mode === 'https' || process.env.FOLIA_HTTPS === '1';
+  const httpsCreds = isHttpsMode
+    ? resolveLocalHttpsCert(path.resolve(__dirname, '.cert'))
+    : undefined;
+
   return {
     base: process.env.ELECTRON === 'true' ? './' : '/',
     worker: {
@@ -258,9 +265,10 @@ export default async function viteConfig(_config: ConfigEnv): Promise<UserConfig
       },
     },
     server: {
-      port: 5173,
-      strictPort: true,
+      port: isHttpsMode ? 5174 : 5173,
+      strictPort: !isHttpsMode,
       host: '0.0.0.0',
+      https: httpsCreds ? { key: httpsCreds.key, cert: httpsCreds.cert } : undefined,
       watch: {
         // Build output and model weights are not sources, and watching them breaks packaging: the
         // watcher opens a handle on every directory it finds, and electron-builder packages by
@@ -277,6 +285,7 @@ export default async function viteConfig(_config: ConfigEnv): Promise<UserConfig
     },
     plugins: [
       devLyricProxyPlugin(),
+      neteaseWebApiPlugin(),
       commandPinyinPlugin(),
       traditionalLocalePlugin(),
       webSourcePlugin(),

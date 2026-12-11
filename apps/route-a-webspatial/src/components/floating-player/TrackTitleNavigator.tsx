@@ -4,6 +4,7 @@ import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useTrackTitlePreview, type TrackNavSide } from '../../hooks/useTrackTitlePreview';
 import { usePlayerChromeSettingsStore } from '../../stores/usePlayerChromeSettingsStore';
 import { useSupportsFinePointer } from '../../hooks/useSupportsFinePointer';
+import { useIsXrHeadsetBrowser } from '../../spatial/picoBrowserDetect';
 // src/components/floating-player/TrackTitleNavigator.tsx
 
 const PREVIEW_OPACITY = 0.55;
@@ -60,7 +61,8 @@ const TrackTitleNavigator: React.FC<TrackTitleNavigatorProps> = ({
     } = useTrackTitlePreview({ title, trackKey, prevTitle, nextTitle, disabled });
     // 主指针是触屏时没有悬停可言，箭头常显，等同开了“始终显示切歌按钮”（progress-bar v3）。
     const supportsFinePointer = useSupportsFinePointer();
-    const alwaysShowArrows = usePlayerChromeSettingsStore(state => state.alwaysShowTrackSwitchButtons) || !supportsFinePointer;
+    const isXrBrowser = useIsXrHeadsetBrowser();
+    const alwaysShowArrows = usePlayerChromeSettingsStore(state => state.alwaysShowTrackSwitchButtons) || !supportsFinePointer || isXrBrowser;
 
     const isPreview = previewTitle !== null;
     const zoneClass = 'absolute inset-y-0 flex items-center';
@@ -91,17 +93,17 @@ const TrackTitleNavigator: React.FC<TrackTitleNavigatorProps> = ({
                 // 手指没有悬停，预告改成按住：按下就预告那一侧的曲名，抬起（click）切歌，滑出箭头取消。
                 // 触屏按下时浏览器会把指针隐式捕获到按钮上，先放掉，滑出去才会有 pointerleave、抬起也不再算点到按钮。
                 onPointerDown={(e) => {
-                    if (e.pointerType !== 'touch') return;
+                    if (e.pointerType !== 'touch' || isXrBrowser) return;
                     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
                         e.currentTarget.releasePointerCapture(e.pointerId);
                     }
                     enterZone(side);
                 }}
                 onPointerLeave={(e) => {
-                    if (e.pointerType === 'touch') leaveZone();
+                    if (e.pointerType === 'touch' && !isXrBrowser) leaveZone();
                 }}
                 onPointerCancel={(e) => {
-                    if (e.pointerType === 'touch') leaveZone();
+                    if (e.pointerType === 'touch' && !isXrBrowser) leaveZone();
                 }}
                 onClick={(e) => {
                     // 必须拦住冒泡：胶囊自身的 onClick 会导航到 player 页

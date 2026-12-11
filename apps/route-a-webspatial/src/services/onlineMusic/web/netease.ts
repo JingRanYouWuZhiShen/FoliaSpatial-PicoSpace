@@ -9,7 +9,7 @@ import { registerFoliumWebSource } from './foliumWebSource';
 
 // The configured address. Unit tests set it on process.env (Vite's own env is fixed when a test file loads).
 const getWebApiBase = (): string => (
-    (import.meta.env.MODE !== 'test' ? String(import.meta.env.VITE_NETEASE_API_BASE || '') : '')
+    (import.meta.env.MODE !== 'test' ? String(import.meta.env.VITE_NETEASE_API_BASE || '/api/netease') : '')
     || (typeof process !== 'undefined' ? (process.env.VITE_NETEASE_API_BASE || '') : '')
 );
 

@@ -4,6 +4,8 @@ import { useTranslation } from 'react-i18next';
 import { ChevronLeft } from 'lucide-react';
 import { useWindowButtonsAtTopLeft } from '../../hooks/useWindowButtonsAtTopLeft';
 import { usePlayerOverlayReservation } from '../../hooks/usePlayerOverlayLayout';
+import { useSupportsFinePointer } from '../../hooks/useSupportsFinePointer';
+import { useIsXrHeadsetBrowser } from '../../spatial/picoBrowserDetect';
 import type { FoliumLayoutRect } from '../../mods/folium/contract';
 import { isMainAppSurface } from '../../utils/appSurface';
 import { useIsPlayerBottomBarHost } from '../floating-player/PlayerBottomBarLayoutContext';
@@ -73,7 +75,10 @@ export const usePlayerChrome = (props: PlayerChromeProps | undefined, enabled = 
     const onBack = enabled ? props?.onBack : undefined;
     const isPanelOpen = props?.isPanelOpen ?? false;
     const onPlayerPanelGuideHotspotChange = enabled ? props?.onPlayerPanelGuideHotspotChange : undefined;
-    const isBackButtonVisible = props?.alwaysShowBackButton || showBackButton;
+    const supportsFinePointer = useSupportsFinePointer();
+    const isXrBrowser = useIsXrHeadsetBrowser();
+    const alwaysVisibleForSpatialOrTouch = !supportsFinePointer || isXrBrowser;
+    const isBackButtonVisible = props?.alwaysShowBackButton || alwaysVisibleForSpatialOrTouch || showBackButton;
     // Static visuals still have live native controls and an app.overlay layer.
     const publishLayout = enabled && isPlayerPage && !props?.isPreviewMode && isMainAppSurface;
     // Overlay content is outside this box; reserve the complete native reveal hot area.

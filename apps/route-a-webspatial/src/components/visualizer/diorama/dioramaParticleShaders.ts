@@ -80,6 +80,8 @@ uniform float uOffsetGain;    // whole-body sway gain, driven by mid energy
 uniform float uFlow;          // how much the corridor's idle breath travels on its own
 uniform float uFormation;     // 1 = formed, 0 = fully scattered/dissolved (song-change dissolve)
 uniform float uScatter;       // how far points fly out when dissolving
+uniform float uJitterAmplitude; // controllable low-frequency 3D noise floating offset (fraction of localRadius)
+uniform float uJitterFreq;      // low-frequency temporal drift speed for zero-gravity nebula suspension
 uniform float uPulse;         // gentle whole-body beat scale
 uniform float uSpectralCentroid;
 uniform float uViewportHeight;
@@ -97,6 +99,28 @@ varying float vReaction;
 
 float hermite(float value) { return value * value * (3.0 - 2.0 * value); }
 float hash11(float n) { return fract(sin(n) * 43758.5453123); }
+
+// Fast analytic 3D curl-harmonic suspension field (~20x lower ALU than 27-tap trilinear valueNoise3D):
+// combines deterministic per-vertex volumetric spread with smooth 3D spatial-temporal harmonic drift.
+// Sampled purely in 3D Cartesian + longitudinal space (never raw angle), preserving zero seam on the tunnel.
+vec3 nebulaJitter3D(vec3 samplePos, float longitudinalSeed, float phase, float time, float freq) {
+    float t = time * freq;
+    float s1 = fract(sin(dot(samplePos, vec3(12.9898, 78.233, 37.719)) + phase * 3.17) * 43758.5453);
+    float s2 = fract(s1 * 17.31 + longitudinalSeed * 0.6180339);
+    float s3 = fract(s2 * 23.77 + s1 * 11.13);
+    vec3 staticSpread = (vec3(s1, s2, s3) - 0.5) * 1.15;
+    vec3 drift = vec3(
+        sin(samplePos.y * 1.7 + samplePos.z * 1.3 + t * 1.05 + phase) * cos(samplePos.z * 1.1 - t * 0.63),
+        sin(samplePos.z * 1.6 + samplePos.x * 1.4 - t * 0.91 + phase * 1.3) * cos(samplePos.x * 1.2 + t * 0.57),
+        sin(samplePos.x * 1.8 + samplePos.y * 1.2 + t * 0.97 - phase * 0.7) * cos(samplePos.y * 1.3 - t * 0.69)
+    );
+    vec3 slowOrbit = vec3(
+        sin(t * (0.85 + s1 * 0.45) + s2 * 6.2831853),
+        cos(t * (0.78 + s2 * 0.45) + s3 * 6.2831853),
+        sin(t * (0.82 + s3 * 0.45) + s1 * 6.2831853)
+    ) * 0.45;
+    return drift * 0.55 + staticSpread + slowOrbit;
+}
 
 float resolveLife(float distanceToCamera) {
     float farT = clamp((${DIORAMA_SHAPE_FADE_IN_END.toFixed(1)} - distanceToCamera) / ${(
@@ -135,7 +159,7 @@ float cloudRipples(vec3 unitPos, float phase) {
         vec4 source = uRippleSource[i];
         vec4 shape = uRippleShape[i];
         float age = uTime - source.w;
-        if (shape.x <= 0.0 || age < 0.0) continue;
+        if (shape.x <= 0.0 || age < 0.0 || age > 4.2) continue;
         vec3 origin = vec3(
             source.x * spin - source.z * spun,
             source.y,
@@ -166,7 +190,7 @@ float corridorRipples(vec2 w) {
         vec4 source = uRippleSource[i];
         vec4 shape = uRippleShape[i];
         float age = uTime - source.w;
-        if (shape.x <= 0.0 || age < 0.0) continue;
+        if (shape.x <= 0.0 || age < 0.0 || age > 4.2) continue;
         total += ripplePacket(length(corridorSurfaceDelta(w, source.xy)), age, shape);
     }
     return total;
@@ -246,11 +270,14 @@ void main() {
     float d = clamp(abs(clamp(audio, -1.6, 1.6) * uAmplitude) / max(uMaxSwell, 0.0001), 0.0, 1.0);
 
     // Whole-body sway on mid energy (the reference's offsetGain): a RIGID translation of the entire
-    // cluster along a FIXED local axis, exactly as the reference does it (newpos.z += ...). Along
-    // normalDir it would translate each face in its own direction - a per-face displacement, which is the
-    // very thing that splits a cube open. On the corridor aPhase is now ring-constant, so a ring sways as
-    // one rigid ring rather than shearing itself open at the seam.
+    // cluster along a FIXED local axis, exactly as the reference does it (newpos.z += ...).
     displaced.z += sin(uTime * 0.6 + aPhase) * 0.12 * uOffsetGain * localRadius;
+
+    // Low-frequency 3D nebula suspension jitter: transforms rigid thin-shell surfaces into loose, airy 3D star clouds.
+    if (uJitterAmplitude > 0.0001) {
+        vec3 jitterSample = corridor ? (unitPos + vec3(aWave.x * 0.65, 0.0, aWave.x * 0.35)) : unitPos;
+        displaced += nebulaJitter3D(jitterSample, aWave.x, aPhase, uTime, uJitterFreq) * (uJitterAmplitude * localRadius);
+    }
 
     // Dissolve: as uFormation falls to 0 the points fly apart into the surroundings (and fade below), so a
     // corridor leaves by dispersing and arrives by gathering back in - never a flat alpha cut.
@@ -267,22 +294,47 @@ void main() {
     vec3 localPosition = aAnchor + displaced;
     vec3 worldPosition = (modelMatrix * vec4(localPosition, 1.0)).xyz;
 
-    float life = resolveLife(distance(worldPosition, cameraPosition));
-    vec4 mvPosition = viewMatrix * vec4(worldPosition, 1.0);
+    // Normalize camera distance back into Diorama's local coordinate scale so SpatialDioramaStage (0.62x)
+    // and 2D windowed Diorama (1.0x) apply identical near-dissolve and far-haze lifecycle bands.
+    float modelScale = max(length(modelMatrix[0].xyz), 0.001);
+    float localCamDist = distance(worldPosition, cameraPosition) / modelScale;
+    float life = resolveLife(localCamDist);
 
-    // The reaching points GROW - in the reference this size gain, not the travel, is what reads as the
-    // amplitude. Treble adds a further, smaller, SMOOTH size lift over its (continuous) detail region -
-    // never a per-point random scale, which would read as the flicker we must avoid. The glow layer draws
-    // the same points as wide soft haloes.
-    float glowScale = mix(1.0, 1.9 + uGlow * 1.3, uGlowPass);
-    float sizeWorld = (uSizeBase + (pow(d, 3.0) + detail * 0.35) * uSizeGain) * glowScale;
-    float projected = sizeWorld * uViewportHeight * projectionMatrix[1][1] * 0.5 / max(-mvPosition.z, 0.1);
-    gl_PointSize = clamp(projected, mix(1.4, 2.0, uGlowPass), mix(26.0, 64.0, uGlowPass));
+    float layerBase = mix(0.56, 0.36, isFar);
+    float formed = smoothstep(0.0, 0.45, uFormation);
+    float glowNearGuard = smoothstep(${(DIORAMA_SHAPE_DISSOLVE_END + 0.8).toFixed(1)}, ${(DIORAMA_SHAPE_DISSOLVE_START + 1.2).toFixed(1)}, localCamDist);
+    vAlpha = formed * (uGlowPass > 0.5
+        ? life * glowNearGuard * smoothstep(0.12, 0.85, d) * 0.56
+        : life * min(0.88, layerBase + d * 0.2));
+
+    // Hardware clip-space cull for zero-alpha points (~85% of glow-pass vertices & ~40% of distance-culled points):
+    // eliminates mobile tile-binner overhead and fragment-shader discard stalls on Adreno 740.
+    if (vAlpha < 0.004) {
+        gl_PointSize = 0.0;
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        vColor = vec3(0.0);
+        vReaction = 0.0;
+        return;
+    }
+
+    vec4 mvPosition = viewMatrix * vec4(worldPosition, 1.0);
+    if (mvPosition.z >= -0.04) {
+        gl_PointSize = 0.0;
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        vColor = vec3(0.0);
+        vReaction = 0.0;
+        return;
+    }
+
+    // Fine, translucent star-point sizing tailored for PICO Space Pro high-PPD Micro-OLED displays.
+    float glowScale = mix(1.0, 1.6 + uGlow * 0.85, uGlowPass);
+    float sizeWorld = (uSizeBase + (pow(d, 3.0) + detail * 0.25) * uSizeGain) * glowScale;
+    float projected = sizeWorld * uViewportHeight * projectionMatrix[1][1] * 0.5 / (-mvPosition.z);
+    gl_PointSize = clamp(projected, mix(1.0, 1.4, uGlowPass), mix(12.0, 24.0, uGlowPass));
     gl_Position = projectionMatrix * mvPosition;
 
-    // Palette drift through primary/accent/secondary; reaching points re-tint toward the hot accent so
-    // active regions read as coloured bands. Treble pushes its detail region further along that shift, so
-    // a cymbal colours a continuous patch of surface that travels and fades with the ripple under it.
+    // Palette drift through primary/accent/secondary; reaching points re-tint toward the hot accent without
+    // HDR white over-exposure spikes on heavy downbeats.
     float gradientPhase = (
         dot(basePos, vec3(0.2, 0.16, 0.13))
         + aPhase * 0.05
@@ -294,18 +346,8 @@ void main() {
     wgt *= wgt; wgt /= max(wgt.x + wgt.y + wgt.z, 0.001);
     vec3 baseColor = uPrimaryColor * wgt.x + uAccentColor * wgt.y + uSecondaryColor * wgt.z;
     vec3 hotColor = mix(uAccentColor, uSecondaryColor, smoothstep(0.2, 0.9, uSpectralCentroid));
-    float hot = min(1.0, smoothstep(0.1, 0.75, d) * 0.75 + detail * 0.3);
-    vColor = mix(baseColor, hotColor, hot) * (0.92 + d * 0.5);
-
-    float layerBase = mix(0.72, 0.5, isFar);
-    // Contrast layer: a readable body plus a reach lift, so the geometry is legible even in silence.
-    // Glow layer: bound to the DISPLACED region and nothing else. It starts at zero - a point the music is
-    // not moving does not glow at all - and rises smoothly with d, which is itself a continuous field, so
-    // the halo fades outward from a crest and travels and decays with it instead of blinking.
-    float formed = smoothstep(0.0, 0.45, uFormation);
-    vAlpha = formed * (uGlowPass > 0.5
-        ? life * smoothstep(0.1, 0.8, d) * 1.15
-        : life * min(1.0, layerBase + d * 0.28));
+    float hot = min(1.0, smoothstep(0.1, 0.75, d) * 0.72 + detail * 0.25);
+    vColor = mix(baseColor, hotColor, hot) * (0.88 + d * 0.15);
     vReaction = d;
 }
 `;
@@ -318,16 +360,6 @@ varying vec3 vColor;
 varying float vAlpha;
 varying float vReaction;
 
-// three hands a ShaderMaterial its uniforms in the LINEAR working space and expects the sRGB conversion
-// on the way out; for its own materials the colorspace_fragment chunk does it. That chunk is useless here
-// - it expands to linearToOutputTexel(), which the ShaderMaterial prefix does not define, and including it
-// compiles the shader to solid black (measured, not assumed). So this shader has to convert its own output,
-// and until now it did not: it wrote linear values raw into an sRGB framebuffer and every point rendered
-// far darker and more saturated than the theme colour it was handed - measured #c8783c -> #932f0c, a 3.1x
-// drop in luminance, while an ordinary meshBasicMaterial on the same colour read back exactly #c8783c.
-// That is what made the adaptive contrast in dioramaParticleMaterials.ts a guarantee about a colour that
-// never reached the screen: it binary-searches the theme colour up to a >= 4.6 WCAG ratio, and then the
-// point drew three times darker than the value it had just cleared.
 vec3 dioramaLinearToSRGB(vec3 linear) {
     vec3 safe = max(linear, vec3(0.0));
     return mix(
@@ -342,20 +374,19 @@ void main() {
     float radius = length(point);
 
     if (uGlowPass > 0.5) {
-        // Additive soft halo: a wide falloff whose strength rides the glow slider and the point's reach.
-        // Hard-capped so several overlapping crests cannot stack into a blown-out white blob.
-        float halo = pow(clamp(1.0 - radius * 2.0, 0.0, 1.0), 1.7);
-        float alpha = min(0.5, halo * vAlpha * uGlow * 0.4);
+        // Additive soft halo: strictly capped so overlapping crests never stack into a white flash in VR.
+        float halo = pow(clamp(1.0 - radius * 2.0, 0.0, 1.0), 1.9);
+        float alpha = min(0.22, halo * vAlpha * uGlow * 0.26);
         if (alpha < 0.003) discard;
-        gl_FragColor = vec4(dioramaLinearToSRGB(vColor * (1.0 + uGlow * 0.25)), alpha);
+        gl_FragColor = vec4(dioramaLinearToSRGB(min(vColor * (0.95 + uGlow * 0.12), vec3(0.92))), alpha);
         return;
     }
 
-    // Contrast layer: a soft-edged but near-opaque disc so the theme-adapted colour actually reads.
-    float core = 1.0 - smoothstep(0.14, 0.48, radius);
+    // Airy, soft-edged nebula star point.
+    float core = 1.0 - smoothstep(0.08, 0.48, radius);
     float alpha = core * vAlpha;
     if (alpha < 0.01) discard;
-    float emission = 0.95 + vReaction * 0.22;
+    float emission = 0.92 + vReaction * 0.12;
     gl_FragColor = vec4(dioramaLinearToSRGB(vColor * emission), alpha);
 }
 `;

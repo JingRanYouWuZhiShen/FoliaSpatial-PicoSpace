@@ -45,6 +45,19 @@
 }
 
 /* Custom Global Styles */
+@layer base {
+  button,
+  a,
+  [role="button"],
+  [role="tab"],
+  [role="menuitem"],
+  [role="option"],
+  [role="radio"],
+  [role="switch"] {
+    touch-action: manipulation;
+  }
+}
+
 body {
   background-color: #09090b;
   color: #e4e4e7;

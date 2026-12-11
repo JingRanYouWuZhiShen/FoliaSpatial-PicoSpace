@@ -11,7 +11,7 @@
   },
   "scripts": {
     "dev": "vite --host 0.0.0.0 --port 5173",
-    "dev:https": "vite --host 0.0.0.0 --port 5173 --mode https",
+    "dev:https": "vite --host 0.0.0.0 --port 5174 --mode https",
     "typecheck": "tsc --noEmit",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host 0.0.0.0 --port 5173"
@@ -53,6 +53,7 @@
     "zustand": "^5.0.15"
   },
   "devDependencies": {
+    "@neteasecloudmusicapienhanced/api": "4.41.1",
     "@tailwindcss/postcss": "^4.3.3",
     "@types/blueimp-md5": "^2.18.2",
     "@types/node": "^26.6.2",

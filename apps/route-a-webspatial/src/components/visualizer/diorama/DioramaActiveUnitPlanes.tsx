@@ -26,6 +26,7 @@ export const DioramaActiveUnitPlanes: React.FC<DioramaActiveUnitPlanesProps> = (
                     ref={el => { planes.glowMeshes[unitIndex] = el; }}
                     visible={false}
                     position={[placed.centerX, 0, -0.01]}
+                    raycast={() => null}
                     renderOrder={17}
                 >
                     <planeGeometry args={[placed.width, placed.height]} />
@@ -46,6 +47,7 @@ export const DioramaActiveUnitPlanes: React.FC<DioramaActiveUnitPlanesProps> = (
                     ref={el => { planes.soulMeshes[unitIndex] = el; }}
                     visible={false}
                     position={[placed.centerX, 0, -0.005]}
+                    raycast={() => null}
                     renderOrder={18}
                 >
                     <planeGeometry args={[placed.width, placed.height]} />
@@ -60,7 +62,12 @@ export const DioramaActiveUnitPlanes: React.FC<DioramaActiveUnitPlanesProps> = (
                         color={accentColor}
                     />
                 </mesh>
-                <mesh position={[placed.centerX, 0, 0]} renderOrder={19}>
+                <mesh
+                    ref={el => { planes.baseMeshes[unitIndex] = el; }}
+                    position={[placed.centerX, 0, 0]}
+                    raycast={() => null}
+                    renderOrder={19}
+                >
                     <planeGeometry args={[placed.width, placed.height]} />
                     <meshBasicMaterial
                         ref={el => { planes.baseMats[unitIndex] = el; }}

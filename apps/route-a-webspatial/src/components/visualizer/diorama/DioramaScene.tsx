@@ -8,7 +8,7 @@ import { resolveThemeFontStack, resolveThemeFontWeight } from '../../../utils/fo
 import { prepareDioramaKeywordMatchers, resolveDioramaKeywordUnitColors } from './dioramaKeywordColor';
 import { DIORAMA_HERO_DISTANCE, type DioramaMotionParams } from './cameraPath';
 import { resolveGlobal, type SequencerState, totalGlobalLines } from './dioramaSequencer';
-import { buildDioramaFontSpec } from './dioramaTextRaster';
+import { buildDioramaFontSpec, DioramaUnitRasterCache } from './dioramaTextRaster';
 import { DioramaParticleField } from './DioramaParticleField';
 import { DIORAMA_MOTE_WINDOW_LINES, resolveDioramaMoteCircumference, resolveDioramaMoteRadial } from './dioramaMoteField';
 import {
@@ -20,7 +20,7 @@ import {
     resolveOutgoingLineOpacity,
     stepEnvelope,
 } from './dioramaSceneConstants';
-import { resolveFrameFitScale, resolveTextLife, shouldResetDioramaUnitState } from './dioramaSceneUnits';
+import { resolveFrameFitScale, shouldResetDioramaUnitState } from './dioramaSceneUnits';
 import { type DampedThemeColors, type LyricUnit } from './dioramaSceneTypes';
 import {
     buildDioramaCorridorSpans,
@@ -166,7 +166,8 @@ const DioramaScene: React.FC<DioramaSceneProps> = ({
     // fired, -1 none), and the clock's beat count it was picked at.
     const hopUnitRef = useRef(-1);
     const hopBeatsRef = useRef<number | null>(null);
-    const unitPlanesRef = useRef<DioramaUnitPlanes>({ baseMats: [], glowMats: [], glowMeshes: [], soulMats: [], soulMeshes: [], unitGroups: [] });
+    const smoothedHopRef = useRef(0);
+    const unitPlanesRef = useRef<DioramaUnitPlanes>({ baseMats: [], baseMeshes: [], glowMats: [], glowMeshes: [], soulMats: [], soulMeshes: [], unitGroups: [] });
     // Per-unit smoothed values (one slot per unit): lightVals drive the glow (fast release), soulVals
     // the ghost (slow release so it lingers and drifts after the word finishes). Both reset on a line
     // change via prevActiveGlobalRef. 渐变跟唱 keeps no state here - it is a pure function of the clock.
@@ -338,23 +339,72 @@ const DioramaScene: React.FC<DioramaSceneProps> = ({
         [activeLine, activeLineUnits, keywordMatchers, colorTargets],
     );
 
+    // Per-instance LRU glyph unit cache + incremental upcoming-line pre-warmer:
+    // eliminates synchronous Canvas2D blur + WebGL texImage2D spikes when advancing to a new lyric line.
+    const unitRasterCacheRef = useRef<DioramaUnitRasterCache | null>(null);
+    if (!unitRasterCacheRef.current) unitRasterCacheRef.current = new DioramaUnitRasterCache();
+    const unitRasterCache = unitRasterCacheRef.current;
+    useEffect(() => () => {
+        unitRasterCache.disposeAll();
+    }, [unitRasterCache]);
+
     // Rasterise + lay out the active line's units. Layout measures PREFIX strings of the full line, so
-    // every unit lands at its exact kerned slot; each unit's base/glow textures share one canvas
-    // geometry, so the glow registers on the strokes exactly. Synchronous - ready the frame it's built.
+    // every unit lands at its exact kerned slot; each unit's base/glow textures share one layout
+    // geometry, so the glow registers on the strokes exactly. Hits pre-warmed LRU cache in ~0.05ms.
     const activeUnitsRaster = useMemo(
-        () => layoutDioramaActiveUnits(activeLine, activeLineUnits, fontSpec),
-        [activeLine, activeLineUnits, fontSpec],
+        () => layoutDioramaActiveUnits(activeLine, activeLineUnits, fontSpec, unitRasterCache),
+        [activeLine, activeLineUnits, fontSpec, unitRasterCache],
     );
-    // Dispose the previous line's unit textures once a new set is in place.
+    // Pin active line's unit textures while mounted; release back to LRU pool when the line advances.
     useEffect(() => {
-        const current = activeUnitsRaster;
+        const rasters = activeUnitsRaster?.units.map((u) => u.raster) ?? [];
+        if (rasters.length === 0) return undefined;
+        unitRasterCache.retain(rasters);
         return () => {
-            current?.units.forEach((u) => {
-                u.raster.baseTexture.dispose();
-                u.raster.glowTexture.dispose();
-            });
+            unitRasterCache.release(rasters);
         };
-    }, [activeUnitsRaster]);
+    }, [activeUnitsRaster, unitRasterCache]);
+
+    // Incrementally pre-warm glyph units for the next 2 upcoming lines (at most 2 uncached glyphs per frame)
+    // during steady playback frames so line transitions never stall the 90Hz render loop.
+    useEffect(() => {
+        if (!showLyrics) return undefined;
+        const queue: string[] = [];
+        for (let ahead = 1; ahead <= 2; ahead += 1) {
+            const upcoming = resolveGlobal(sequencer, globalIndex + ahead)?.line ?? null;
+            if (!upcoming?.fullText) continue;
+            const tl = buildLineGraphemeTimeline(upcoming);
+            const upcomingUnits = splitDioramaLyricUnits(upcoming, tl);
+            for (let i = 0; i < upcomingUnits.length; i += 1) {
+                const slice = upcoming.fullText.slice(upcomingUnits[i].charStart, upcomingUnits[i].charEnd);
+                if (slice && !unitRasterCache.has(slice, fontSpec)) {
+                    queue.push(slice);
+                }
+            }
+        }
+        if (queue.length === 0) return undefined;
+        let cancelled = false;
+        let rafId = 0;
+        let cursor = 0;
+        const stepPrewarm = () => {
+            if (cancelled) return;
+            let built = 0;
+            while (cursor < queue.length && built < 2) {
+                if (unitRasterCache.prewarmOne(queue[cursor], fontSpec)) {
+                    built += 1;
+                }
+                cursor += 1;
+            }
+            if (cursor < queue.length) {
+                rafId = requestAnimationFrame(stepPrewarm);
+            }
+        };
+        rafId = requestAnimationFrame(stepPrewarm);
+        return () => {
+            cancelled = true;
+            if (rafId) cancelAnimationFrame(rafId);
+        };
+    }, [showLyrics, sequencer, globalIndex, linesEpoch, fontSpec, unitRasterCache]);
 
     // Neighbour line rasters, cached per line index and built INCREMENTALLY off the render frame. A song
     // change wants several new line textures at once; rasterising them all synchronously during render is
@@ -417,7 +467,8 @@ const DioramaScene: React.FC<DioramaSceneProps> = ({
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [scene, disableSceneFog]);
 
-    useFrame((frameState, delta) => {
+    useFrame((frameState, rawDelta) => {
+        const dt = Math.min(Math.max(rawDelta, 1 / 240), 0.05);
         // Damped theme colours chase the targets, then everything colour-bearing copies from them -
         // fog, lights, shape materials - so a theme/AI/song switch is a glide, not a jump.
         if (!dampedColorsRef.current) {
@@ -429,7 +480,7 @@ const DioramaScene: React.FC<DioramaSceneProps> = ({
             };
         }
         const damped = dampedColorsRef.current;
-        const colorK = 1 - Math.exp(-COLOR_DAMP_RATE * delta);
+        const colorK = THREE.MathUtils.damp(0, 1, COLOR_DAMP_RATE, dt);
         damped.primary.lerp(colorTargets.primary, colorK);
         damped.accent.lerp(colorTargets.accent, colorK);
         damped.secondary.lerp(colorTargets.secondary, colorK);
@@ -437,26 +488,25 @@ const DioramaScene: React.FC<DioramaSceneProps> = ({
         const sceneFog = frameState.scene.fog;
         if (sceneFog) sceneFog.color.copy(damped.bg);
 
-        // Audio levels arrive 0..255; scaled by the tuning's audioLevel (0 disables entirely). The
-        // background motes and lyric effects use smoothed envelopes here; the point-cloud field owns its
-        // separate shader uniforms. Neither path writes audio into the camera.
+        // Audio levels arrive 0..255; scaled by the tuning's audioLevel (0 disables entirely).
+        // Smoothed gently so background dust never flashes on heavy downbeats.
         const audioK = motion.audioLevel;
         const treble01 = Math.min(1, audioBands.treble.get() / 255) * audioK;
         const power01 = Math.min(1, audioPower.get() / 255) * audioK;
-        const trebleEnv = stepEnvelope(trebleEnvRef.current, treble01, 14, 3.2, delta);
+        const trebleEnv = stepEnvelope(trebleEnvRef.current, treble01, 5.5, 2.8, dt);
         trebleEnvRef.current = trebleEnv;
-        const powerEnv = stepEnvelope(powerEnvRef.current, power01, 18, 3.5, delta);
+        const powerEnv = stepEnvelope(powerEnvRef.current, power01, 4.5, 2.5, dt);
         powerEnvRef.current = powerEnv;
         const camPos = localCamPosRef.current;
-        frameState.camera.getWorldPosition(camPos);
+        const activeCamera = frameState.gl.xr.isPresenting
+            ? frameState.gl.xr.getCamera()
+            : frameState.camera;
+        activeCamera.getWorldPosition(camPos);
         if (sceneGroupRef.current) {
             sceneGroupRef.current.worldToLocal(camPos);
         }
 
-        // Recycle the mote window onto the read head. Every line from -BEHIND to +AHEAD maps to its own
-        // ring slot, so this is a no-op on the frames where the read head has not moved, and rewrites
-        // exactly the lines that entered the window on the frames where it has. Lines past either end of
-        // the lyrics get a straight procedural frame, so the dust keeps going where the path stops.
+        // Recycle the mote window onto the read head.
         if (showParticles) {
             const dirty = recycleDioramaMoteWindow({
                 written: moteWrittenRef.current,
@@ -471,15 +521,14 @@ const DioramaScene: React.FC<DioramaSceneProps> = ({
             if (dirty && moteAttrRef.current) moteAttrRef.current.needsUpdate = true;
         }
 
-        // Background motes drift as a quiet depth cue; restrained audio response keeps them from
-        // competing with lyrics or reading as bright foreground debris.
+        // Background motes drift as a quiet depth cue; ultra-restrained audio response prevents foreground beat flashes.
         if (pointsRef.current) {
             const t = frameState.clock.elapsedTime;
             pointsRef.current.position.set(Math.sin(t * 0.17) * 0.12, Math.sin(t * 0.11 + 1.7) * 0.09, Math.cos(t * 0.13) * 0.12);
         }
         if (pointsMatRef.current) {
-            pointsMatRef.current.size = 0.03 * (1 + 0.42 * trebleEnv);
-            pointsMatRef.current.opacity = 0.16 + 0.18 * powerEnv;
+            pointsMatRef.current.size = 0.024 * (1 + 0.14 * trebleEnv);
+            pointsMatRef.current.opacity = 0.14 + 0.03 * powerEnv;
             pointsMatRef.current.color.copy(damped.secondary).lerp(damped.accent, 0.3);
         }
 
@@ -503,30 +552,23 @@ const DioramaScene: React.FC<DioramaSceneProps> = ({
             damped,
         });
 
-        // Per-unit reveal + the three INDEPENDENT follow-sing effects. The base reveal (dim -> bright
-        // sweep) always runs; on top of it each effect has its own render path and its own effective
-        // strength (0 = its toggle is off): 普通辉光 lights the additive cadenza-glow plane, 灵魂出窍
-        // drives the additive ghost plane, 渐变 tints the base fill with the line's sung progress.
-        // Disabling one never changes what the others draw. All per-frame writes are material
-        // colour/opacity + mesh transforms - nothing ever re-rasterises during a line.
         const unitsGroup = unitsGroupRef.current;
         if (shouldResetDioramaUnitState(
             prevActiveGlobalRef.current, globalIndex, unitLightValsRef.current?.length, activeLineUnits.length,
         )) {
-            // New active line (or new segment/round): fresh per-unit state (the keyed group already
-            // remounted fresh planes). Also fires when THIS line's words were swapped under it - the
-            // group is keyed by index, so it keeps its planes and only these arrays have to catch up.
             prevActiveGlobalRef.current = globalIndex;
             unitLightValsRef.current = new Float32Array(activeLineUnits.length);
             unitSoulValsRef.current = new Float32Array(activeLineUnits.length);
             const planes = unitPlanesRef.current;
             planes.baseMats.length = activeLineUnits.length;
+            planes.baseMeshes.length = activeLineUnits.length;
             planes.glowMats.length = activeLineUnits.length;
             planes.glowMeshes.length = activeLineUnits.length;
             planes.soulMats.length = activeLineUnits.length;
             planes.soulMeshes.length = activeLineUnits.length;
             planes.unitGroups.length = activeLineUnits.length;
             hopUnitRef.current = -1;
+            smoothedHopRef.current = 0;
         }
         if (unitsGroup && activeUnitsRaster && activeEntry && activeLine) {
             const fit = resolveFrameFitScale(activeUnitsRaster.lineWidth, DIORAMA_HERO_DISTANCE, fov, aspect)
@@ -534,12 +576,7 @@ const DioramaScene: React.FC<DioramaSceneProps> = ({
             unitsGroup.scale.setScalar(fit);
             // Publish the active line's world width so CameraRig sizes its word-following truck.
             activeLineWidthRef.current = activeUnitsRaster.lineWidth * fit;
-            const life = resolveTextLife(unitsGroup.position.distanceTo(camPos));
             const now = currentTime.get();
-            // 智能动感模式: the word being sung jumps up on each beat and falls back as the beat fades
-            // (dioramaBeatRipples.ts). Picked when the beat fires - the unit sung then, or the last one
-            // begun if the beat lands between words - and kept through its fall, so moving on to the
-            // next word does not cut the hop short. Off, or until the beats are in, every unit rests.
             const fired = getBeatFxFiredCounts().beats;
             const beatFxOn = isBeatFxReady();
             if (beatFxOn && hopBeatsRef.current !== null && fired > hopBeatsRef.current) {
@@ -550,24 +587,30 @@ const DioramaScene: React.FC<DioramaSceneProps> = ({
                 hopUnitRef.current = picked;
             }
             hopBeatsRef.current = fired;
-            const hop = beatFxOn ? resolveDioramaLyricHop(beatImpact.get(), downbeatImpact.get()) : 0;
+            const rawHop = beatFxOn ? resolveDioramaLyricHop(beatImpact.get(), downbeatImpact.get()) : 0;
+            const hop = THREE.MathUtils.damp(smoothedHopRef.current, rawHop, 9.0, dt);
+            smoothedHopRef.current = hop;
             unitPlanesRef.current.unitGroups.forEach((group, index) => {
                 if (!group) return;
                 const placed = activeUnitsRaster.units[index];
-                const lift = index === hopUnitRef.current && placed ? hop * placed.height : 0;
-                if (group.position.y !== lift) group.position.y = lift;
+                const targetLift = index === hopUnitRef.current && placed ? hop * placed.height : 0;
+                const nextLift = THREE.MathUtils.damp(group.position.y, targetLift, 11.0, dt);
+                if (Math.abs(group.position.y - nextLift) > 1e-5) group.position.y = nextLift;
             });
-            const breath = 0.9 + 0.1 * Math.sin(frameState.clock.elapsedTime * 1.9);
+            const breath = 0.92 + 0.08 * Math.sin(frameState.clock.elapsedTime * 1.6);
             updateDioramaActiveUnits({
                 activeLineUnits,
+                placedUnits: activeUnitsRaster.units,
+                unitsGroup,
+                fitScale: fit,
+                camPos,
+                lineStartTime: activeLine.startTime,
                 planes: unitPlanesRef.current,
                 lightVals: unitLightValsRef.current,
                 soulVals: unitSoulValsRef.current,
                 now,
-                delta,
-                life,
+                delta: dt,
                 breath,
-                powerEnv,
                 damped,
                 keywordUnitColors,
                 glowIntensity,
@@ -583,17 +626,17 @@ const DioramaScene: React.FC<DioramaSceneProps> = ({
     return (
         <group ref={sceneGroupRef}>
             {showParticles && (
-                <points key={particleKey} ref={pointsRef} frustumCulled={false}>
+                <points key={particleKey} ref={pointsRef} frustumCulled={false} raycast={() => null}>
                     <bufferGeometry>
                         <bufferAttribute ref={moteAttrRef} attach="attributes-position" args={[motePositions, 3]} />
                     </bufferGeometry>
                     {/* Size/opacity/colour are driven per-frame from the music envelopes in useFrame. */}
                     <pointsMaterial
                         ref={pointsMatRef}
-                        size={0.03}
+                        size={0.024}
                         sizeAttenuation
                         transparent
-                        opacity={0.2}
+                        opacity={0.14}
                         depthWrite={false}
                         color={colors.secondary}
                         blending={THREE.NormalBlending}
@@ -646,6 +689,7 @@ const DioramaScene: React.FC<DioramaSceneProps> = ({
                         ref={el => { if (el) lineMeshRefs.current.set(index, el); else lineMeshRefs.current.delete(index); }}
                         position={position}
                         quaternion={quaternion}
+                        raycast={() => null}
                         renderOrder={0}
                     >
                         <planeGeometry args={[raster.canvasWidthPx * worldPerPx, raster.canvasHeightPx * worldPerPx]} />

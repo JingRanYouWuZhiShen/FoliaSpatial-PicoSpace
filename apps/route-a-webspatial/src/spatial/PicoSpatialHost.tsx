@@ -4,7 +4,9 @@ import { buildLocalQueue } from '../services/playbackAdapters';
 import { closeSettings } from '../stores/useSettingsModalStore';
 import type { LocalSong, SongResult, StageLoopMode, VisualizerMode } from '../types';
 import { SpatialXrTheatre } from './SpatialXrTheatre';
+import { useIsXrHeadsetBrowser } from './picoBrowserDetect';
 import { usePicoSpatialStore } from './usePicoSpatialStore';
+import { installXrTouchTapBridge } from './xrTouchTapBridge';
 
 // src/spatial/PicoSpatialHost.tsx
 // Folia 主应用与 PICO Space Pro (PICO OS 6) Route A WebXR 舞台的唯一挂载点。
@@ -45,10 +47,16 @@ export const PicoSpatialHost: React.FC<PicoSpatialHostProps> = ({
 }) => {
     const detectCapabilities = usePicoSpatialStore(s => s.detectCapabilities);
     const setOnBeforeEnterSpatial = usePicoSpatialStore(s => s.setOnBeforeEnterSpatial);
+    const isXrBrowser = useIsXrHeadsetBrowser();
 
     useEffect(() => {
         void detectCapabilities();
     }, [detectCapabilities]);
+
+    useEffect(() => {
+        if (!isXrBrowser) return undefined;
+        return installXrTouchTapBridge();
+    }, [isXrBrowser]);
 
     useEffect(() => {
         setOnBeforeEnterSpatial(() => {

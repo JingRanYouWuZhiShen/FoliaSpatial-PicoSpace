@@ -23,13 +23,11 @@ import { resolveBeatFxAccentGain, type BeatFxEvent } from '../../../services/bea
 // Without them both are what they were: full strength, mid scale.
 
 /**
- * Ripple strength a beat hands spawnRipple at strength 1, where a band onset hands its transient
- * (~0.3..1). Well past it on purpose: 智能动感模式 is the exaggerated reading, and at 0.9 / 1 the
- * beat ripples moved the particles no more than the band onsets they replace (镜台 read as too
- * restrained). Only the beat path uses these, so with the mode off nothing changes.
+ * Ripple strength a beat hands spawnRipple at strength 1, restrained for VR headset comfort so downbeats
+ * travel as graceful spatial waves across the loose nebula rather than causing sudden white luminance spikes.
  */
-export const DIORAMA_BEAT_RIPPLE_STRENGTH = 1.6;
-export const DIORAMA_DOWNBEAT_RIPPLE_STRENGTH = 2.2;
+export const DIORAMA_BEAT_RIPPLE_STRENGTH = 0.8;
+export const DIORAMA_DOWNBEAT_RIPPLE_STRENGTH = 1.05;
 
 export interface DioramaBeatCounter {
     beats: number;
@@ -66,14 +64,12 @@ export const stepDioramaBeatCounter = (
 };
 
 /**
- * The whole-body breath from the beat envelopes, in place of the band transients' `clusterPulse`: a
- * clear swell on every beat and a bigger one on the downbeat (+20% / +28% at strength 1; it was +8% /
- * +10%, about what the band transients give, and read as restrained). The envelopes are 0..2 once
- * scaled by the strengths; the cap keeps the spring in range and the clouds clear of the camera.
+ * Restrained whole-body breath from beat envelopes for VR headset comfort: eliminates the large
+ * beat-triggered cluster zoom pump that optically mimics camera FOV punching.
  */
 export const resolveDioramaBeatClusterPulse = (beat: number, downbeat: number): number => Math.min(
     DIORAMA_PARTICLE_AUDIO_SCALE_MAX,
-    1 + Math.max(0, beat) * 0.2 + Math.max(0, downbeat) * 0.28,
+    1 + Math.max(0, beat) * 0.025 + Math.max(0, downbeat) * 0.035,
 );
 
 /** A plain beat whose low band carries more than this share of its hit spawns a bass-scale ripple. */
@@ -102,14 +98,12 @@ export const resolveDioramaBeatRipple = (
 };
 
 /**
- * How far the word being sung jumps up, in line heights, from the beat envelopes (0..2 once scaled
- * by the strengths, so 1 at strength 1): a quarter of a line on a beat, two fifths on a downbeat,
- * falling back as the envelopes decay. Capped so a doubled strength stays a hop, not a leap off the
- * frame.
+ * Subtle vertical beat micro-lift on the sung glyph in line heights, heavily attenuated for 90Hz/120Hz VR
+ * so the reader's gaze target stays steady without beat-induced retinal shake.
  */
-export const DIORAMA_LYRIC_HOP_BEAT = 0.25;
-export const DIORAMA_LYRIC_HOP_DOWNBEAT = 0.4;
-const DIORAMA_LYRIC_HOP_MAX = 0.8;
+export const DIORAMA_LYRIC_HOP_BEAT = 0.03;
+export const DIORAMA_LYRIC_HOP_DOWNBEAT = 0.05;
+const DIORAMA_LYRIC_HOP_MAX = 0.08;
 
 export const resolveDioramaLyricHop = (beat: number, downbeat: number): number => Math.min(
     DIORAMA_LYRIC_HOP_MAX,

@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { type DioramaFrame } from './cameraPath';
 import {
     DEG_TO_RAD,
+    GLOW_DISSOLVE_END,
+    GLOW_DISSOLVE_START,
     GRADIENT_HOLD_SECONDS,
     GRADIENT_TRAIL_SECONDS,
     MIN_FIT_SCALE,
@@ -89,13 +91,46 @@ export const shouldResetDioramaUnitState = (
 ): boolean => previousGlobalIndex !== globalIndex || unitStateLength !== unitCount;
 
 /**
- * Distance lifecycle for a lyric plane, BOTH ends - the same shape resolveShapeLifeOpacity gives the
- * set-pieces: 0 beyond the far haze, 1 through the mid-range, dissolving again as it passes the lens.
+ * Distance lifecycle for a lyric base plane (Near-Camera Fade + Far Haze): 0 beyond the far haze,
+ * 1 through the mid-range reading zone, and smoothly decaying to 0 via smoothstep before approaching the lens.
  */
 export const resolveTextLife = (distanceToCamera: number): number => {
     const farT = clamp01((TEXT_FADE_IN_END - distanceToCamera) / (TEXT_FADE_IN_END - TEXT_FADE_IN_START));
     const nearT = clamp01((distanceToCamera - TEXT_DISSOLVE_END) / (TEXT_DISSOLVE_START - TEXT_DISSOLVE_END));
     return (farT * farT * (3 - 2 * farT)) * (nearT * nearT * (3 - 2 * nearT));
+};
+
+/**
+ * Earlier near-camera fade for dual-pass additive glow and soul layers: attenuates to 0 ahead of the
+ * base glyph strokes so additive blending never overflows or flashes white near the camera.
+ */
+export const resolveGlowLife = (distanceToCamera: number): number => {
+    const farT = clamp01((TEXT_FADE_IN_END - distanceToCamera) / (TEXT_FADE_IN_END - TEXT_FADE_IN_START));
+    const nearT = clamp01((distanceToCamera - GLOW_DISSOLVE_END) / (GLOW_DISSOLVE_START - GLOW_DISSOLVE_END));
+    return (farT * farT * (3 - 2 * farT)) * (nearT * nearT * (3 - 2 * nearT));
+};
+
+const _invRectQuat = new THREE.Quaternion();
+const _rectLocalPt = new THREE.Vector3();
+
+/**
+ * Exact 3D Euclidean distance from `point` (camera position in scene local space) to the nearest point on an
+ * oriented 3D lyric rectangle. Prevents wide or tilted lyric lines from bypassing the Near-Camera Fade when
+ * the camera passes close to their left/right edges while staying far from the line's centre.
+ */
+export const distanceToOrientedRect3D = (
+    point: THREE.Vector3,
+    center: THREE.Vector3,
+    quaternion: THREE.Quaternion,
+    halfWidth: number,
+    halfHeight: number,
+): number => {
+    _invRectQuat.copy(quaternion).conjugate();
+    _rectLocalPt.subVectors(point, center).applyQuaternion(_invRectQuat);
+    const dx = Math.max(0, Math.abs(_rectLocalPt.x) - Math.max(0, halfWidth));
+    const dy = Math.max(0, Math.abs(_rectLocalPt.y) - Math.max(0, halfHeight));
+    const dz = _rectLocalPt.z;
+    return Math.hypot(dx, dy, dz);
 };
 
 // Uniform scale that shrinks a rendered line so it occupies at most TARGET_FRAME_WIDTH_FRACTION of

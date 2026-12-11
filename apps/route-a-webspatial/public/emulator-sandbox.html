@@ -22,7 +22,7 @@
     <a class="btn" href="/?pico_debug=1">↗ 返回 Folia Spatial 主应用</a>
   </div>
   <script>
-    document.getElementById('sec').textContent = window.isSecureContext ? 'YES ✅' : 'NO ❌ (请运行 scripts\\pico-debug.cmd connect)';
+    document.getElementById('sec').textContent = window.isSecureContext ? 'YES ✅' : 'NO ❌ (请通过 https://<局域网IP>:5174 或 adb reverse http://localhost:5173 访问)';
     document.getElementById('opfs').textContent = (navigator.storage && typeof navigator.storage.getDirectory === 'function') ? 'SUPPORTED ✅' : 'UNSUPPORTED ❌';
     document.getElementById('ua').textContent = navigator.userAgent;
     if (navigator.xr) {

@@ -22,6 +22,7 @@ import { PLAYER_BOTTOM_BAR_BASE_OFFSET_PX, clampPlayerBottomBarOffset, resolvePl
 import type { PlayerControlSlotActionId, PlayerControlSlotContext } from './floating-player/playerControlSlotActions';
 import { usePlayerOverlayObstacle } from '../hooks/usePlayerOverlayLayout';
 import { useSupportsFinePointer } from '../hooks/useSupportsFinePointer';
+import { useIsXrHeadsetBrowser } from '../spatial/picoBrowserDetect';
 import { resolvePlayerCapsuleNavigationTarget } from '../hooks/useAppNavigation';
 import { useCapsulePaletteStore } from '../stores/useCapsulePaletteStore';
 import { openCommandPalette } from '../stores/useAppViewStore';
@@ -245,13 +246,21 @@ const FloatingPlayerControls: React.FC<FloatingPlayerControlsProps> = ({
             touchRevealTimerRef.current = null;
         }
     }, []);
+    const isXrBrowser = useIsXrHeadsetBrowser();
+    const effectiveTapSlopPx = isXrBrowser ? 34 : TOUCH_TAP_SLOP_PX;
+    const effectiveDragSlopPx = isXrBrowser ? 34 : CLICK_DRAG_SLOP_PX;
+    const effectiveTouchRevealMs = isXrBrowser ? 6500 : TOUCH_REVEAL_MS;
+    const effectiveCollapseDelayMs = isXrBrowser
+        ? 420
+        : (isCompact ? COMPACT_HOVER_COLLAPSE_DELAY_MS : HOVER_COLLAPSE_DELAY_MS);
+
     const startTouchRevealTimer = useCallback(() => {
         stopTouchRevealTimer();
         touchRevealTimerRef.current = window.setTimeout(() => {
             touchRevealTimerRef.current = null;
             setIsTouchRevealed(false);
-        }, TOUCH_REVEAL_MS);
-    }, [stopTouchRevealTimer]);
+        }, effectiveTouchRevealMs);
+    }, [effectiveTouchRevealMs, stopTouchRevealTimer]);
     const revealOnTouch = useCallback(() => {
         setIsTouchRevealed(true);
         startTouchRevealTimer();
@@ -272,23 +281,74 @@ const FloatingPlayerControls: React.FC<FloatingPlayerControlsProps> = ({
     const swallowClickUntilRef = useRef(0);
     // 这一下按在哪、是不是按在进度条上：按在进度条上或按下后拖开了的，是拖进度，不是点胶囊（#1056）。
     const pressRef = useRef<{ x: number; y: number; onSeek: boolean; } | null>(null);
-    const noteHoverPointer = useCallback((event: React.PointerEvent) => {
-        setIsTouchHover(event.pointerType === 'touch');
-        if (event.type === 'pointerdown') {
-            // 又按下了一次：上一下点出那排补发的 click 早该过去了，这一下的 click 是真的。
-            swallowClickUntilRef.current = 0;
-            pressRef.current = { x: event.clientX, y: event.clientY, onSeek: isOnSeekTrack(event.target) };
-            pressOpensPaletteRef.current = event.pointerType !== 'touch'
-                || touchRowShownRef.current
-                || (showExpandedRef.current && !touchRowAllowedRef.current);
-            touchRevealPressRef.current = event.pointerType === 'touch' && clickOpensPaletteRef.current && !pressOpensPaletteRef.current
-                ? { x: event.clientX, y: event.clientY }
-                : null;
-        }
-    }, []);
     const [isTimelineOpen, setIsTimelineOpen] = useState(false);
     const expandTimeoutRef = useRef<number | null>(null);
     const collapseTimeoutRef = useRef<number | null>(null);
+    const isPointerPressedInBarRef = useRef(false);
+    const deferredLeaveCollapseRef = useRef(false);
+    const pressWindowCleanupRef = useRef<(() => void) | null>(null);
+
+    const scheduleCollapseAfterDelay = useCallback((delayMs: number) => {
+        if (collapseTimeoutRef.current !== null) {
+            window.clearTimeout(collapseTimeoutRef.current);
+        }
+        collapseTimeoutRef.current = window.setTimeout(() => {
+            collapseTimeoutRef.current = null;
+            if (isPointerPressedInBarRef.current) {
+                deferredLeaveCollapseRef.current = true;
+                return;
+            }
+            setIsHovered(false);
+        }, delayMs);
+    }, []);
+
+    const noteHoverPointer = useCallback((event: React.PointerEvent) => {
+        // PICO / Quest 等 XR 浏览器在射线/眼手悬停时派发 pointerType="mouse"，而在扣扳机或双指捏合瞬间
+        // 先派发 mouseleave，紧接着切换为 pointerType="touch" 的 pointerdown；
+        // 必须立即取消 100ms 悬停收起计时器并在按压全周期锁住展开态，防止按钮在 pointerup/click 前被提前卸载！
+        if (collapseTimeoutRef.current !== null) {
+            window.clearTimeout(collapseTimeoutRef.current);
+            collapseTimeoutRef.current = null;
+        }
+        deferredLeaveCollapseRef.current = false;
+
+        const isPureTouchDevice = event.pointerType === 'touch' && !isXrBrowser;
+        const treatAsTapToReveal = (isPureTouchDevice || isXrBrowser) && !showExpandedRef.current;
+        setIsTouchHover(isPureTouchDevice);
+        if (isXrBrowser && showExpandedRef.current) {
+            setIsHovered(true);
+        }
+
+        if (event.type === 'pointerdown') {
+            isPointerPressedInBarRef.current = true;
+            pressWindowCleanupRef.current?.();
+            const finishPress = () => {
+                pressWindowCleanupRef.current?.();
+                pressWindowCleanupRef.current = null;
+                isPointerPressedInBarRef.current = false;
+                if (deferredLeaveCollapseRef.current) {
+                    deferredLeaveCollapseRef.current = false;
+                    scheduleCollapseAfterDelay(effectiveCollapseDelayMs);
+                }
+            };
+            window.addEventListener('pointerup', finishPress, true);
+            window.addEventListener('pointercancel', finishPress, true);
+            pressWindowCleanupRef.current = () => {
+                window.removeEventListener('pointerup', finishPress, true);
+                window.removeEventListener('pointercancel', finishPress, true);
+            };
+
+            // 又按下了一次：上一下点出那排补发的 click 早该过去了，这一下的 click 是真的。
+            swallowClickUntilRef.current = 0;
+            pressRef.current = { x: event.clientX, y: event.clientY, onSeek: isOnSeekTrack(event.target) };
+            pressOpensPaletteRef.current = !treatAsTapToReveal
+                || touchRowShownRef.current
+                || (showExpandedRef.current && !touchRowAllowedRef.current);
+            touchRevealPressRef.current = treatAsTapToReveal && (clickOpensPaletteRef.current || isXrBrowser) && !pressOpensPaletteRef.current
+                ? { x: event.clientX, y: event.clientY }
+                : null;
+        }
+    }, [effectiveCollapseDelayMs, isXrBrowser, scheduleCollapseAfterDelay]);
 
     const bottomBarBottomPx = usePlayerBottomBarBottomPx(capsuleBaseBottomPx);
     const isPositioning = usePlayerBottomBarLayoutStore(state => state.isPositioning);
@@ -318,7 +378,7 @@ const FloatingPlayerControls: React.FC<FloatingPlayerControlsProps> = ({
     const showTouchQuickActions = isTouchRevealed && touchRowAllowed;
     touchRowShownRef.current = showTouchQuickActions;
     touchRowAllowedRef.current = touchRowAllowed;
-    const showQuickActions = showTouchQuickActions || (supportsFinePointer && hasDwelled && !showSlotSuggestion && slotPicker === null
+    const showQuickActions = showTouchQuickActions || ((supportsFinePointer || isHoverActive) && hasDwelled && !showSlotSuggestion && slotPicker === null
         && !isHidden && !isPositioning && !controlsDisabled);
     // 播放页上点胶囊本来就在要去的地方，这一下改成把胶囊变成命令面板；播放入口设成歌曲墙时
     // 这一下仍然去墙，不抢原有的跳转。
@@ -600,6 +660,8 @@ const FloatingPlayerControls: React.FC<FloatingPlayerControlsProps> = ({
 
     useEffect(() => {
         return () => {
+            pressWindowCleanupRef.current?.();
+            pressWindowCleanupRef.current = null;
             if (expandTimeoutRef.current !== null) {
                 window.clearTimeout(expandTimeoutRef.current);
             }
@@ -613,6 +675,7 @@ const FloatingPlayerControls: React.FC<FloatingPlayerControlsProps> = ({
     }, []);
 
     const handleMouseEnter = () => {
+        deferredLeaveCollapseRef.current = false;
         if (collapseTimeoutRef.current !== null) {
             window.clearTimeout(collapseTimeoutRef.current);
             collapseTimeoutRef.current = null;
@@ -634,14 +697,16 @@ const FloatingPlayerControls: React.FC<FloatingPlayerControlsProps> = ({
             expandTimeoutRef.current = null;
         }
 
+        if (isPointerPressedInBarRef.current) {
+            deferredLeaveCollapseRef.current = true;
+            return;
+        }
+
         if (!isHovered || collapseTimeoutRef.current !== null) {
             return;
         }
 
-        collapseTimeoutRef.current = window.setTimeout(() => {
-            setIsHovered(false);
-            collapseTimeoutRef.current = null;
-        }, isCompact ? COMPACT_HOVER_COLLAPSE_DELAY_MS : HOVER_COLLAPSE_DELAY_MS);
+        scheduleCollapseAfterDelay(effectiveCollapseDelayMs);
     };
 
     clickOpensPaletteRef.current = clickOpensPalette && !isPositioning;
@@ -655,7 +720,7 @@ const FloatingPlayerControls: React.FC<FloatingPlayerControlsProps> = ({
         if (!press || !target || !capsuleElementRef.current?.contains(target) || target.closest('button')) {
             return;
         }
-        if (Math.hypot(event.clientX - press.x, event.clientY - press.y) < TOUCH_TAP_SLOP_PX) {
+        if (Math.hypot(event.clientX - press.x, event.clientY - press.y) < effectiveTapSlopPx) {
             revealOnTouch();
             // 胶囊这就撑开了；点在别处时浏览器随后补发的 click 按手指位置落到展开后的内容上，
             // 多半是播放键，点一下歌就停了。这一下 click 在捕获阶段吞掉。
@@ -679,7 +744,7 @@ const FloatingPlayerControls: React.FC<FloatingPlayerControlsProps> = ({
         const press = pressRef.current;
         pressRef.current = null;
         if (!press || event.detail === 0) return false;
-        return press.onSeek || Math.hypot(event.clientX - press.x, event.clientY - press.y) > CLICK_DRAG_SLOP_PX;
+        return press.onSeek || Math.hypot(event.clientX - press.x, event.clientY - press.y) > effectiveDragSlopPx;
     };
 
     const handleClick = (event: React.MouseEvent) => {

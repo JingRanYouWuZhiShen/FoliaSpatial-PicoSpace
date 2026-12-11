@@ -3,14 +3,14 @@ import { createSettingsCommand, createToggleCommand } from '../commandFactories'
 import type { CommandPaletteCommand } from '../types';
 
 // src/components/command-palette/commands/spatialCommands.ts
-// PICO Space Pro (Route A) 空间/全景 WebXR 命令集合。
+// PICO Space Pro (Route A) 纯 VR 全景 WebXR 命令集合。
 
 export const spatialCommands: CommandPaletteCommand[] = [
     createSettingsCommand(
         'settings-spatial',
         'Spatial settings',
         'Open spatial settings',
-        ['spatial', 'vr', 'mr', 'xr', 'pico', '空间', '全景', '空间设置'],
+        ['spatial', 'vr', 'xr', 'pico', '空间', '全景', '空间设置'],
         'options',
         'spatial',
     ),
@@ -18,8 +18,8 @@ export const spatialCommands: CommandPaletteCommand[] = [
         'spatial-toggle',
         'visualizer',
         'Panoramic mode',
-        'Enter or leave panoramic mode',
-        ['spatial', 'vr', 'mr', 'xr', 'pico', '全景', '全景模式', '空间'],
+        'Enter or leave VR panoramic mode',
+        ['spatial', 'vr', 'xr', 'pico', '全景', '全景模式', '空间'],
         () => {
             void usePicoSpatialStore.getState().toggleSpatialXr();
         },
@@ -31,22 +31,19 @@ export const spatialCommands: CommandPaletteCommand[] = [
         'Enter VR panoramic mode',
         ['vr', 'spatial vr', '全景 vr'],
         () => {
-            const store = usePicoSpatialStore.getState();
-            store.setPreferredEnv('vr');
-            void store.enterSpatialXr('vr');
+            void usePicoSpatialStore.getState().enterSpatialXr();
         },
     ),
     createToggleCommand(
-        'spatial-enter-mr',
+        'spatial-recenter',
         'visualizer',
-        'Panoramic: MR',
-        'Enter MR passthrough mode',
-        ['mr', 'ar', 'passthrough', '透视', '全景 mr'],
+        'Recenter spatial view',
+        'Move stage and control bar back to the center of your view',
+        ['recenter', 'center view', 'vr recenter', '重回视野中心', '视角回正', '视野中心'],
         () => {
-            const store = usePicoSpatialStore.getState();
-            store.setPreferredEnv('mr');
-            void store.enterSpatialXr('mr');
+            usePicoSpatialStore.getState().recenterSpatialView();
         },
+        { isAvailable: () => usePicoSpatialStore.getState().xrMode !== 'none' },
     ),
     createToggleCommand(
         'spatial-exit',

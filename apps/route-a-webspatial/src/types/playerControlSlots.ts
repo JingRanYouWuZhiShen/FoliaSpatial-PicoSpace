@@ -51,14 +51,14 @@ export const CAPSULE_ISLAND_MAX = 8;
 
 /** 浮岛默认放的：改成用户自己摆之前，命令注册表里声明上浮岛的那七条，按原来的顺序。 */
 export const DEFAULT_CAPSULE_ISLAND: readonly PlayerControlSlotActionId[] = [
+    'spatial-xr',
+    'lyric-style',
     'volume',
     'like',
     'add-to-playlist',
     'shuffle',
     'subtitles',
     'mark-moment',
-    'lyric-style',
-    'spatial-xr',
 ];
 
 export const isPlayerControlSlotActionId = (value: unknown): value is PlayerControlSlotActionId => (

@@ -33,6 +33,7 @@ import { NO_LYRIC_LINES } from '../../utils/lyrics/noLyricLines';
 import { selectLibraryPlayerBackdrop, useLibraryPlayerOcclusionStore } from '../../stores/useLibraryPlayerOcclusionStore';
 import { resolveVisualizerShowText } from '../app/presentation/playerVisualizerBackdrop';
 import { useBackgroundLyricHoldStore } from '../app/backgroundThrottling/backgroundLyricHoldStore';
+import { usePicoSpatialStore } from '../../spatial/usePicoSpatialStore';
 
 // src/components/visualizer/useVisualizerRendererModel.ts
 //
@@ -117,6 +118,7 @@ export const useVisualizerRendererModel = ({
     // 后台节流 holds the lyric animation while the window is minimised or hidden: drawn as if paused,
     // which every style and background already settles into, and moving again once it is back on screen.
     const backgroundLyricHeld = useBackgroundLyricHoldStore(state => state.held);
+    const isSpatialActive = usePicoSpatialStore(state => state.xrMode !== 'none');
     // The theme too: the live one is the incoming song's once it comes (useShownTheme).
     const liveThemes = useMemo(() => ({ theme, subtitleTheme }), [theme, subtitleTheme]);
     const shownThemes = useShownTheme(liveThemes, usePlaybackStore(selectIsShowingTail), displaySong?.id);
@@ -162,11 +164,12 @@ export const useVisualizerRendererModel = ({
         songArtist,
         songAlbum,
         coverUrl: displayCoverUrl,
-        showText: resolveVisualizerShowText({ currentView, isSettingsModalOpen, isPanelOpen, backdropLyrics }),
+        showText: isSpatialActive || resolveVisualizerShowText({ currentView, isSettingsModalOpen, isPanelOpen, backdropLyrics }),
         seed,
         songHandoff,
         staticMode,
         backgroundStaticMode: shouldPauseVisualizerBackground
+            || (isSpatialActive && (mode === 'diorama' || mode === 'pendolo'))
             || (
                 background.mode === 'latent'
                 && background.latent?.tuning?.dynamicOnlyInPlayer

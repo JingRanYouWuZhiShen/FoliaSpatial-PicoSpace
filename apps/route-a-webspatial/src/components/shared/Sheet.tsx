@@ -282,6 +282,9 @@ const SheetFrame: React.FC<SheetFrameProps> = ({
             style={restHeight
                 ? { ...overlayTokens(isDaylight, theme), paddingTop: `max(16px, calc(50vh - ${restHeight / 2}px))` }
                 : overlayTokens(isDaylight, theme)}
+            onPointerDown={(event) => {
+                isMouseDownOnOverlayRef.current = event.target === event.currentTarget;
+            }}
             onMouseDown={(event) => {
                 isMouseDownOnOverlayRef.current = event.target === event.currentTarget;
             }}

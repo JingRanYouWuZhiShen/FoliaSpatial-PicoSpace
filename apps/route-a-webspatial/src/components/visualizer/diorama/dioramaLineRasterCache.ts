@@ -43,8 +43,10 @@ export class DioramaLineRasterCache {
             this.epoch = linesEpoch;
         }
         const wanted = new Set<number>();
+        // Pre-warm the active line's whole-line raster alongside neighbours so when a line switch demotes
+        // it to offset = -1, its receding plane enters the Near-Camera Fade seamlessly with zero pop/blink.
         visibleLines.forEach(({ index, line }) => {
-            if (line?.fullText && index !== globalIndex) wanted.add(index);
+            if (line?.fullText) wanted.add(index);
         });
         let changed = false;
         cache.forEach((raster, index) => {

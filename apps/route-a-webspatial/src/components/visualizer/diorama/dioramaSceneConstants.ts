@@ -59,10 +59,15 @@ export const DEG_TO_RAD = Math.PI / 180;
 // and its set-piece are born inside the haze (the lifecycle fade and the fog work together).
 export const FOG_NEAR = 12;
 export const FOG_FAR = 30;
-// Text-specific near-dissolve band (tighter than the shapes'): a lyric passing right by the lens
-// melts away instead of smearing across it, but no shot's normal framing distance ever triggers it.
-export const TEXT_DISSOLVE_START = 2.0;
-export const TEXT_DISSOLVE_END = 0.9;
+// Text-specific near-dissolve band (Near-Camera Fade): generously ahead of the lens so passing or
+// 6DoF-approached 3D lyrics smoothly decay to 0 via smoothstep well before crossing the camera or
+// entering the VR near-eye comfort limit (< 1.38m in XR), while keeping hero reading (~4.58+) 100% crisp.
+export const TEXT_DISSOLVE_START = 3.85;
+export const TEXT_DISSOLVE_END = 2.25;
+// Dual-pass additive glow & soul near-dissolve band: starts and finishes fading EARLIER than the base
+// strokes so additive luminance completely extinguishes before the glyph enters mid-dissolve.
+export const GLOW_DISSOLVE_START = 4.35;
+export const GLOW_DISSOLVE_END = 2.75;
 // Far end of the text lifecycle - the half that was missing. Sits entirely PAST the fog's far plane, so
 // it can never dim a line the scene actually means to show (a mounted neighbour tops out around 24-30
 // units even in the widest shot); it exists to guarantee a line reaches true zero rather than merely
@@ -81,15 +86,17 @@ export const COLOR_DAMP_RATE = 1.2;
 // Per-unit sung-state rendering, copying the project's classic-visualizer reveal model: a unit that
 // has not been sung yet sits dim; the unit being sung RIGHT NOW turns accent-coloured and glows; a
 // finished unit returns to plain bright text.
-export const ACTIVE_LINE_OPACITY = 0.92;
-export const UNSUNG_UNIT_OPACITY = 0.5;
-// Ceiling for the glow plane's additive opacity (scaled by the per-frame level and the 辉光 slider).
-export const UNIT_GLOW_MAX_OPACITY = 0.9;
+export const ACTIVE_LINE_OPACITY = 0.9;
+export const UNSUNG_UNIT_OPACITY = 0.48;
+// Ceiling for the glow plane's additive opacity (compressed to prevent Micro-OLED white blowout).
+export const UNIT_GLOW_MAX_OPACITY = 0.46;
 // 灵魂出窍跟唱: an additive GHOST copy of the sung glyph (the crisp base raster, not the blurred
-// glow). While the unit is being sung the ghost hovers just off the text; once the unit finishes,
-// its envelope releases slowly and the ghost DETACHES - rising, swelling and fading out, like the
-// glyph's energy layer leaving the body. All ceilings scale with the 灵魂出窍 slider.
-export const SOUL_MAX_OPACITY = 0.6;
+// glow). Compressed ceiling prevents double-additive white hot-spots when stacked with the glow layer.
+export const SOUL_MAX_OPACITY = 0.34;
+// Combined additive opacity budget across glow + soul layers on the same glyph unit:
+export const MAX_UNIT_ADDITIVE_OPACITY = 0.5;
+// Soft ramp-in duration (seconds) for additive glow/soul at a new line's start to eliminate cut flashes:
+export const LINE_ENTRY_GLOW_RAMP_SECONDS = 0.22;
 export const SOUL_ACTIVE_LIFT_EM = 0.06;
 export const SOUL_DETACH_LIFT_EM = 0.5;
 export const SOUL_ACTIVE_SWELL = 0.1;

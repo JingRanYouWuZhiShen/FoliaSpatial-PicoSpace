@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, type MutableRefObject, type PointerEven
 import type { Bounds } from './layout';
 import type { LatticeCamera } from './useWallCameraPan';
 import { createWallWheelClassifier, stepWallWheel, wallWheelDelta, WALL_PAN_INERTIA } from './wallPanMotion';
+import { isXrHeadsetBrowser } from '../../spatial/picoBrowserDetect';
 
 // Drag and wheel panning. Camera writes bypass React state; only the cull bounds are published.
 // 鼠标滚轮平滑、触控板直接跟手（判别与参数见 wallPanMotion.ts）。平滑滚动占用共享的 animationRef，
@@ -87,7 +88,8 @@ export const useWallPointerPan = ({
         if (!pointer || pointer.id !== event.pointerId) return;
         const dx = event.clientX - pointer.start.x;
         const dy = event.clientY - pointer.start.y;
-        if (!pointer.dragged && Math.hypot(dx, dy) > DRAG_THRESHOLD_PX) {
+        const dragThreshold = (isXrHeadsetBrowser() || event.pointerType === 'touch') ? 26 : DRAG_THRESHOLD_PX;
+        if (!pointer.dragged && Math.hypot(dx, dy) > dragThreshold) {
             pointer.dragged = true;
             didDragRef.current = true;
             event.currentTarget.setPointerCapture(event.pointerId);

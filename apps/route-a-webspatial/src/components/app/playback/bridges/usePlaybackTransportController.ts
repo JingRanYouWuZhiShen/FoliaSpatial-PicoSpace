@@ -2,11 +2,12 @@ import { useCallback, useEffect, useRef } from 'react';
 import type { Dispatch, MutableRefObject, RefObject, SetStateAction } from 'react';
 import { PlayerState } from '../../../../types';
 import { setStatusMessage as setStatusMsg } from '../../../../stores/useStatusMessageStore';
-import { setPlayerState } from '../../../../stores/usePlaybackStore';
+import { setCurrentLineIndex, setPlayerState } from '../../../../stores/usePlaybackStore';
 import { useTranslation } from 'react-i18next';
 import { usePlaybackStore } from '../../../../stores/usePlaybackStore';
+import { useLyricSettingsStore } from '../../../../stores/useLyricSettingsStore';
 import { omni } from '../../../../services/onlineMusic/omni';
-import { currentTime } from '../../../../stores/motionSignals';
+import { currentTime, lyricCurrentTime } from '../../../../stores/motionSignals';
 import { markProgrammaticPause, playbackFade, type PlaybackFadeSettleReason } from '../../../../services/playbackFade';
 import { getPlaybackSongKey, getPlaybackSourceRef } from '../../../../utils/appPlaybackGuards';
 import type { OnlineRecovery, OnlineRecoveryOptions } from '../restore/createOnlineRecoveryController';
@@ -184,6 +185,27 @@ export function usePlaybackTransportController({
                 return;
             }
             refreshFailure = refreshed.failure;
+        }
+
+        // When replaying a track that played to its end (e.g. a 1-song queue with loop off),
+        // reset audio and lyric clocks synchronously before play() so visualizers never render
+        // a stale end-of-track credits/blank frame on the first resumed tick.
+        const playbackSnapshot = usePlaybackStore.getState();
+        const wasEndedAtEnd = audio.ended || (
+            playbackSnapshot.playerState === PlayerState.IDLE
+            && Number.isFinite(audio.duration)
+            && audio.duration > 0
+            && audio.currentTime >= audio.duration - 0.05
+        );
+        if (wasEndedAtEnd) {
+            audio.currentTime = 0;
+            currentTime.set(0);
+            const totalOffsetSec = (
+                playbackSnapshot.lyricTimelineOffsetMs
+                + useLyricSettingsStore.getState().globalLyricTimelineOffsetMs
+            ) / 1000;
+            lyricCurrentTime.set(-totalOffsetSec);
+            setCurrentLineIndex(-1);
         }
 
         // Silent first, ramped up once play() has really started. Null when the fade is off or

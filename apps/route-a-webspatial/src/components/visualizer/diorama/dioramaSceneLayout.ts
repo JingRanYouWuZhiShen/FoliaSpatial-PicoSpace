@@ -4,7 +4,7 @@ import { resolveLyricTextDirection } from '../../../utils/lyrics/textDirection';
 import { buildFormation, type DioramaMotionParams, getDioramaShot, getDioramaTextPlacement } from './cameraPath';
 import { resolveGlobal, type SequencerState } from './dioramaSequencer';
 import { DIORAMA_CLUSTER_COLLISION_LINE_SPAN, selectVisibleDioramaClusters, type DioramaParticleClusterAnchor } from './dioramaGeometry';
-import { DIORAMA_RASTER_FONT_PX, measureDioramaText, rasterDioramaUnit } from './dioramaTextRaster';
+import { DIORAMA_RASTER_FONT_PX, type DioramaUnitRasterCache, measureDioramaText, rasterDioramaUnit } from './dioramaTextRaster';
 import { buildDioramaParticleCorridorWindow } from './dioramaParticleCorridor';
 import {
     CORRIDOR_LINES_AHEAD,
@@ -198,6 +198,7 @@ export const layoutDioramaActiveUnits = (
     activeLine: Line | null,
     activeLineUnits: readonly LyricUnit[],
     fontSpec: string,
+    unitCache?: DioramaUnitRasterCache,
 ) => {
     if (!activeLine?.fullText || activeLineUnits.length === 0) return null;
     const worldPerPx = LINE_FONT_SIZE / DIORAMA_RASTER_FONT_PX;
@@ -206,7 +207,8 @@ export const layoutDioramaActiveUnits = (
     const rtl = resolveLyricTextDirection(full) === 'rtl';
     const units: PlacedUnitRaster[] = activeLineUnits.map((unit) => {
         const prefixPx = measureDioramaText(full.slice(0, unit.charStart), fontSpec);
-        const raster = rasterDioramaUnit(full.slice(unit.charStart, unit.charEnd), fontSpec);
+        const slice = full.slice(unit.charStart, unit.charEnd);
+        const raster = unitCache ? unitCache.getOrCreate(slice, fontSpec) : rasterDioramaUnit(slice, fontSpec);
         const startPx = prefixPx + raster.advancePx / 2;
         return {
             raster,

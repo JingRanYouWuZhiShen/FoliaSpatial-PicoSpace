@@ -1,16 +1,12 @@
 import React, { useEffect } from 'react';
+import { Crosshair } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
-import {
-    usePicoSpatialStore,
-    type SpatialComfortMode,
-    type SpatialEnvironmentMode,
-} from '../../../../spatial/usePicoSpatialStore';
+import { usePicoSpatialStore } from '../../../../spatial/usePicoSpatialStore';
 import {
     Button,
     Group,
     Row,
-    Segmented,
     Value,
     option,
     type SettingsGroupDef,
@@ -18,14 +14,13 @@ import {
 } from '../kit';
 
 // src/components/modal/settings/pages/SpatialPage.tsx
-// 空间设置页：遵循 Folia 原版设置套件风格，提供全景模式开关、VR/MR 环境切换与 3D 镜台运镜选项。
+// 空间设置页：遵循 Folia 原版设置套件与 PICO Space Pro 交互规范，一键进入/退出纯净 VR 全景模式与重回视野中心。
 
 const SPATIAL: SettingsGroupDef = { id: 'spatialMode', titleKey: 'options.spatialSection' };
 
 const O = {
     session: option(SPATIAL, 'spatialPanoramic', 'options.spatialPanoramic'),
-    env: option(SPATIAL, 'spatialEnvironment', 'options.spatialEnvironment'),
-    motion: option(SPATIAL, 'spatialCameraMotion', 'options.spatialCameraMotion'),
+    recenter: option(SPATIAL, 'spatialViewLabel', 'options.spatialViewLabel'),
     status: option(SPATIAL, 'spatialRuntimeStatus', 'options.spatialRuntimeStatus'),
 };
 
@@ -35,21 +30,15 @@ const SpatialPage: React.FC = () => {
     const { t } = useTranslation();
     const {
         xrMode,
-        preferredEnv,
-        comfortMode,
         capabilities,
         detectCapabilities,
-        setPreferredEnv,
-        setComfortMode,
+        recenterSpatialView,
         toggleSpatialXr,
     } = usePicoSpatialStore(useShallow(state => ({
         xrMode: state.xrMode,
-        preferredEnv: state.preferredEnv,
-        comfortMode: state.comfortMode,
         capabilities: state.capabilities,
         detectCapabilities: state.detectCapabilities,
-        setPreferredEnv: state.setPreferredEnv,
-        setComfortMode: state.setComfortMode,
+        recenterSpatialView: state.recenterSpatialView,
         toggleSpatialXr: state.toggleSpatialXr,
     })));
 
@@ -60,7 +49,7 @@ const SpatialPage: React.FC = () => {
     }, [capabilities.checked, detectCapabilities]);
 
     const isActive = xrMode !== 'none';
-    const isXrReady = capabilities.vrSupported || capabilities.arSupported;
+    const isXrReady = capabilities.vrSupported;
 
     return (
         <Group def={SPATIAL}>
@@ -69,25 +58,10 @@ const SpatialPage: React.FC = () => {
                     {isActive ? t('options.spatialExit') : t('options.spatialEnter')}
                 </Button>
             </Row>
-            <Row option={O.env}>
-                <Segmented<SpatialEnvironmentMode>
-                    value={preferredEnv}
-                    options={[
-                        { value: 'vr', label: t('options.spatialEnvVr') },
-                        { value: 'mr', label: t('options.spatialEnvMr') },
-                    ]}
-                    onChange={setPreferredEnv}
-                />
-            </Row>
-            <Row option={O.motion}>
-                <Segmented<SpatialComfortMode>
-                    value={comfortMode}
-                    options={[
-                        { value: 'glide', label: t('options.spatialMotionFollow') },
-                        { value: 'anchor', label: t('options.spatialMotionFixed') },
-                    ]}
-                    onChange={setComfortMode}
-                />
+            <Row option={O.recenter}>
+                <Button icon={Crosshair} disabled={!isActive} onClick={recenterSpatialView}>
+                    {t('options.spatialRecenterView')}
+                </Button>
             </Row>
             <Row option={O.status}>
                 <Value>

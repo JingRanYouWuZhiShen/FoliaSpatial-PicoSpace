@@ -49,10 +49,10 @@ export const DIORAMA_CAMERA_LIFT = 0.5;
  * short line fully in view. */
 export const DIORAMA_SAFE_FRAME_FRACTION = 0.92;
 /** Base amplitudes (world units) of the faint idle drift added ON TOP of the active shot as a hand-held
- * breath. Kept small - the distinct SHOT is the main motion. */
-export const DIORAMA_SWAY_AMP = 0.4;
-export const DIORAMA_LIFT_AMP = 0.4;
-export const DIORAMA_DIST_AMP = 0.5;
+ * breath. Kept restrained for 90Hz/120Hz VR comfort - the distinct SHOT is the main motion. */
+export const DIORAMA_SWAY_AMP = 0.24;
+export const DIORAMA_LIFT_AMP = 0.22;
+export const DIORAMA_DIST_AMP = 0.28;
 /** If the camera falls this far behind its pose (a seek jumps the read-head many lines), snap instead
  * of flying across the whole song to catch up. */
 export const DIORAMA_SNAP_DISTANCE = 24;
@@ -66,10 +66,12 @@ export const DIORAMA_TEXT_LOOK = 1.1;
 /** Shape lifecycle distances (world units from the camera): born out of the haze between FADE_IN_END ->
  * FADE_IN_START, and dissolved between DISSOLVE_START -> DISSOLVE_END as the camera closes in, so a
  * near pass never shows a mesh clipping through the lens. */
-export const DIORAMA_SHAPE_FADE_IN_START = 20;
-export const DIORAMA_SHAPE_FADE_IN_END = 27;
-export const DIORAMA_SHAPE_DISSOLVE_START = 3.0;
-export const DIORAMA_SHAPE_DISSOLVE_END = 1.2;
+export const DIORAMA_SHAPE_FADE_IN_START = 22;
+export const DIORAMA_SHAPE_FADE_IN_END = 30;
+export const DIORAMA_SHAPE_DISSOLVE_START = 3.8;
+export const DIORAMA_SHAPE_DISSOLVE_END = 2.0;
+/** Base spatial expansion multiplier for point-cloud geometric formations (~1.5x looser nebula scale). */
+export const DIORAMA_GEOMETRY_SPATIAL_SCALE = 1.5;
 
 const DEG_TO_RAD = Math.PI / 180;
 const clamp01 = (value: number): number => Math.min(1, Math.max(0, value));
@@ -684,12 +686,13 @@ export const resolveShotOffset = (kind: DioramaShotKind, ctx: DioramaShotContext
     }
 
     // Scale the excursion away from the neutral trailing pose (right 0 / up lift / back hero), so sub-
-    // modes soften or amplify every move uniformly without breaking its framing.
+    // modes soften or amplify every move uniformly without breaking its framing. Keep a safe near-camera
+    // floor (0.88x hero) so pushIn/flyby in chaotic mode never shove the active lyric into the face fade band.
     const m = ctx.moveScale;
     return {
         right: right * m,
         up: lift + (up - lift) * m,
-        back: hero + (back - hero) * m,
+        back: Math.max(hero * 0.88, hero + (back - hero) * m),
     };
 };
 
@@ -761,7 +764,7 @@ export interface DioramaShapePlacement {
     layer: 'near' | 'far';
 }
 
-export const DIORAMA_PARTICLE_AUDIO_SCALE_MAX = 1.44;
+export const DIORAMA_PARTICLE_AUDIO_SCALE_MAX = 1.08;
 
 // Local-space spec a formation is designed in (right/up/depth relative to the line's frame + text
 // offset), so overlap separation and the text clearance belt can run in one consistent space before
@@ -879,7 +882,7 @@ export const buildFormation = (
     const rnd = (k: number): number => seededUnit(salt + k);
     const dir = getShotDir(lineIndex, seed);
     const specs: FormationSpec[] = [];
-    const safeVolumeScale = Math.min(1.6, Math.max(0.65, volumeScale));
+    const safeVolumeScale = Math.min(1.6, Math.max(0.65, volumeScale)) * DIORAMA_GEOMETRY_SPATIAL_SCALE;
     const add = (kind: DioramaShapePlacement['kind'], r: number, u: number, d: number, scale: number, stretchY = 1, colorSlot?: 0 | 1): void => {
         specs.push({ kind, r, u, d, scale: scale * safeVolumeScale, stretchY, upright: stretchY > 1.2, colorSlot });
     };

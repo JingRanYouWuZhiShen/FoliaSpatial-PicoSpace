@@ -24,6 +24,7 @@ import AppOverlays from './components/app/overlays/AppOverlays';
 import SurfacePlaybackHost from './components/app/playback/surface/SurfacePlaybackHost';
 import PonderHost from './components/ponder/PonderHost';
 import { PicoSpatialHost } from './spatial/PicoSpatialHost';
+import { isNativeSpatial3DMode, usePicoSpatialStore } from './spatial/usePicoSpatialStore';
 // Lazy so animejs (~38KB gz) stays out of the bootstrap chunk: this overlay only ever draws when the
 // animation switch is on AND the mode is automix, both off by default, so it is mounted only then.
 const AutomixTransitionAnimation = lazy(() => import('./components/app/overlays/AutomixTransitionAnimation'));
@@ -1556,6 +1557,8 @@ export default function App() {
     // Wallpaper mode removes normal window semantics (no minimize/maximize/close, no dragging, and
     // click-through is managed by the main process), so the whole custom titlebar strip stays off.
     const usesCustomWindowChrome = isElectronWindow && !wallpaperMode;
+    const spatialXrMode = usePicoSpatialStore(state => state.xrMode);
+    const isSpatialActive = spatialXrMode !== 'none';
     const isPlayerPageTransparent = transparentPlayerBackground || enablePlayerPageNativeBlur;
     const shouldUseTransparentAppBackground = isPlayerPageTransparent;
     const appStyle = useMemo(() => buildAppStyle({
@@ -2431,7 +2434,7 @@ export default function App() {
     // 首页一被面板盖住 / 离开就立即重挂；设置弹窗盖着时首页仍显示在遮罩下面，不重挂。App 只认报告，不认识 suite。
     const libraryOccludesPlayer = useLibraryPlayerOcclusionStore(selectLibraryOccludesPlayer);
     const hasLibraryOcclusionSettled = useLibraryOcclusionSettled(shouldRevealHomeSurface && libraryOccludesPlayer);
-    const shouldMountVisualizer = shouldMountPlayerVisualizer({
+    const shouldMountVisualizer = isSpatialActive || shouldMountPlayerVisualizer({
         currentView,
         // Around a wall, the visualizer is taken down and put back by wallLayer.ts's rule.
         hasLatticeExited: visualizerAroundWall.isUp,
@@ -2760,6 +2763,7 @@ export default function App() {
         >
 
             {/* 首页层、Lattice 与两面墙共用的右下角工具按钮（WallToolsDock：交接时按钮节点不重建）。 */}
+            <div className={isSpatialActive ? 'opacity-0 pointer-events-none' : undefined}>
             <WallToolsDockHost host={wallToolsHost}>
             {/* Home Mount Point */}
             <div
@@ -2858,9 +2862,10 @@ export default function App() {
                 )}
             </AnimatePresence>
             </WallToolsDockHost>
+            </div>
 
             {/* Folium `playback.surface`: a source's own picture under the player page, kept for the window's life. */}
-            <SurfacePlaybackHost visible={currentView === 'player'} />
+            <SurfacePlaybackHost visible={currentView === 'player' && !isSpatialActive} />
 
             {/* --- VISUALIZER (Background Layer & Main Click Target) --- */}
             {/* 指针隐藏跟着控制栏的空闲时钟走，不另起一套计时：控件收起时页面上已经没有可点的东西，
@@ -2872,11 +2877,15 @@ export default function App() {
                 className={`absolute inset-0 z-0${(shouldHidePlayerCursor || idleCursorHidden) ? ' cursor-auto-hidden' : ''}${visualizerAroundWall.fadesIn ? ' visualizer-comes-up' : ''}`}
                 data-testid="player-visual-surface"
                 data-library-backdrop-blur={blursVisualizerBackdrop || undefined}
-                style={visualizerBackdropStyle(blursVisualizerBackdrop)}
+                style={isSpatialActive
+                    ? { ...visualizerBackdropStyle(blursVisualizerBackdrop), opacity: 0, pointerEvents: 'none' }
+                    : visualizerBackdropStyle(blursVisualizerBackdrop)}
                 onClick={handleContainerClick}
             >
                 <PlayerBottomBarLayoutContext.Provider value={currentView === 'player'}>
-                    {shouldMountVisualizer && <SceneHost {...visualizerRendererModel} songThemePair={songThemePair} animateStyleSwitch />}
+                    {shouldMountVisualizer && !(isSpatialActive && isNativeSpatial3DMode(visualizerRendererModel.mode)) && (
+                        <SceneHost {...visualizerRendererModel} songThemePair={songThemePair} animateStyleSwitch />
+                    )}
                 </PlayerBottomBarLayoutContext.Provider>
             </div>
 
@@ -2887,7 +2896,7 @@ export default function App() {
                 playerCapConnectionStatus={playerCapConnectionStatus}
             />
 
-            <AppOverlays model={appOverlaysModel} />
+            {!isSpatialActive && <AppOverlays model={appOverlaysModel} />}
 
             {/* PICO Space Pro (PICO OS 6) Route A: WebXR 全景舞台宿主 */}
             <PicoSpatialHost
@@ -2937,7 +2946,7 @@ export default function App() {
                 animejs 不进 bootstrap chunk。 */}
             <PonderHost theme={theme} isDaylight={isDaylight} />
 
-            {currentView === 'player' && !(isLyricMatchOpen && isLocalPlaybackSong(currentSong)) && (
+            {!isSpatialActive && currentView === 'player' && !(isLyricMatchOpen && isLocalPlaybackSong(currentSong)) && (
                 <PlayerPanel model={playerPanelModel} />
             )}
 
@@ -2955,12 +2964,14 @@ export default function App() {
             />
 
             {/* 速记簿：左缘的把手与滑出的抽屉，非模态，三个视图里都在；播放页隐藏 UI 时把手跟着藏起来。 */}
-            <ScratchpadHost
-                isDaylight={isDaylight}
-                playback={scratchpadPlayback}
-                queue={scratchpadQueue}
-                isHandleHidden={currentView === 'player' && isPlayerChromeHidden}
-            />
+            {!isSpatialActive && (
+                <ScratchpadHost
+                    isDaylight={isDaylight}
+                    playback={scratchpadPlayback}
+                    queue={scratchpadQueue}
+                    isHandleHidden={currentView === 'player' && isPlayerChromeHidden}
+                />
+            )}
 
             {/* 胶囊槽位「记下这个时刻」弹出的小框：全局一份，钉在点下的那个按钮上方。 */}
             <SongNotePinHost />

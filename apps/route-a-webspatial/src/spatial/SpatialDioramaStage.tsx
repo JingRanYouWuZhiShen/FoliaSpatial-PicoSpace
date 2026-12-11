@@ -19,7 +19,6 @@ import {
     resolveHoldSettle,
     resolveReadHeadTruck,
     resolveShotOffset,
-    smoothDamp,
 } from '../components/visualizer/diorama/cameraPath';
 import {
     activeSegment,
@@ -33,7 +32,6 @@ import { pickTransitionOffset, TRANSITION_DURATION } from '../components/visuali
 import { buildLineGraphemeTimeline, type GraphemeTiming } from '../utils/lyrics/graphemeTiming';
 import { getLineRenderEndTime } from '../utils/lyrics/renderHints';
 import { resolveLyricTextDirection } from '../utils/lyrics/textDirection';
-import type { SpatialComfortMode } from './usePicoSpatialStore';
 
 // src/spatial/SpatialDioramaStage.tsx
 // Folia 原生 3D 镜台 (Diorama) 的 WebXR 全景防眩晕空间化宿主：
@@ -41,7 +39,6 @@ import type { SpatialComfortMode } from './usePicoSpatialStore';
 // 让原版 3D 点云走廊、心象辉光逐字栅格与灵魂出窍漂移副本平滑流淌至用户正前方 3.2m 黄金视距。
 
 const SPATIAL_SCALE = 0.62; // 5.2 * 0.62 = 3.22m 黄金无辐辏冲突阅读距离
-const LISTENER_EYE_Y = 1.55;
 const PRUNE_MARGIN_BEHIND = 4;
 const LOOP_RESTART_MAX_INDEX = 1;
 const INSTRUMENTAL_FRAMES = 96;
@@ -97,8 +94,6 @@ const shortestAngleDelta = (fromRad: number, toRad: number): number => {
 
 interface SpatialDioramaStageProps {
     visualizerProps: VisualizerSharedProps;
-    comfortMode: SpatialComfortMode;
-    mrPassthrough: boolean;
 }
 
 const _scaledCam = new THREE.Vector3();
@@ -106,8 +101,6 @@ const _yAxis = new THREE.Vector3(0, 1, 0);
 
 export const SpatialDioramaStage: React.FC<SpatialDioramaStageProps> = ({
     visualizerProps,
-    comfortMode,
-    mrPassthrough,
 }) => {
     const {
         currentTime,
@@ -129,9 +122,9 @@ export const SpatialDioramaStage: React.FC<SpatialDioramaStageProps> = ({
     const motionParams = useMemo(
         () => resolveDioramaMotionParams(
             tuning,
-            comfortMode === 'anchor' ? 'calm' : (theme.animationIntensity as Theme['animationIntensity']),
+            theme.animationIntensity as Theme['animationIntensity'],
         ),
-        [tuning, theme.animationIntensity, comfortMode],
+        [tuning, theme.animationIntensity],
     );
 
     const isInstrumental = lines.length === 0;
@@ -169,6 +162,7 @@ export const SpatialDioramaStage: React.FC<SpatialDioramaStageProps> = ({
 
     const seqRef = useRef(createSequencerState());
     const lastLocalIndexRef = useRef(0);
+    const lastObservedTimeRef = useRef(0);
     const lastActiveKeyRef = useRef<string | null>(null);
     const transitionEpochRef = useRef(0);
     const [transitionOutgoing, setTransitionOutgoing] = useState<number | null>(null);
@@ -183,11 +177,23 @@ export const SpatialDioramaStage: React.FC<SpatialDioramaStageProps> = ({
     const effectiveSeed = seed ?? 'spatial-diorama';
     const isNewSong = !outgoingSeg || outgoingSeg.seed !== effectiveSeed;
     const lyricsChanged = !isNewSong && Boolean(outgoingSeg) && outgoingSeg.lines !== effectiveLines;
+    const nowSec = currentTime.get();
+    const rewoundToStart = !isNewSong
+        && Boolean(outgoingSeg)
+        && nowSec < 0.8
+        && lastObservedTimeRef.current > 1.5
+        && lastLocalIndexRef.current > 0;
+    lastObservedTimeRef.current = nowSec;
     const isLoopRestart = Boolean(outgoingSeg)
         && !isNewSong
-        && effectiveLineIndex >= 0
-        && effectiveLineIndex <= LOOP_RESTART_MAX_INDEX
-        && lastLocalIndexRef.current > effectiveLineIndex;
+        && (
+            rewoundToStart
+            || (
+                effectiveLineIndex >= 0
+                && effectiveLineIndex <= LOOP_RESTART_MAX_INDEX
+                && lastLocalIndexRef.current > effectiveLineIndex
+            )
+        );
 
     if (isNewSong) {
         let placementOrigin: DioramaVec = { x: 0, y: 0, z: 0 };
@@ -235,9 +241,10 @@ export const SpatialDioramaStage: React.FC<SpatialDioramaStageProps> = ({
         return () => window.clearTimeout(id);
     }, [transitionOutgoing]);
 
-    // 反向世界运镜平滑状态
+    // 反向世界运镜平滑状态（双级低阻尼 THREE.MathUtils.damp，90Hz/120Hz 帧率无关，彻底消除切句急停急起）
+    const virtLeadPosRef = useRef(new THREE.Vector3(0, 0.6, 5.2));
     const virtPosRef = useRef(new THREE.Vector3(0, 0.6, 5.2));
-    const virtVelRef = useRef(new THREE.Vector3(0, 0, 0));
+    const virtLeadYawRef = useRef(0);
     const virtYawRef = useRef(0);
     const virtInitRef = useRef(false);
 
@@ -257,10 +264,11 @@ export const SpatialDioramaStage: React.FC<SpatialDioramaStageProps> = ({
         [resolved, motionParams.weaveScale],
     );
 
-    useFrame((_state, delta) => {
+    useFrame((_state, rawDelta) => {
         const rig = worldRigRef.current;
         if (!rig || !resolved) return;
 
+        const dt = Math.min(Math.max(rawDelta, 1 / 240), 0.05);
         const now = currentTime.get();
         const wordProgress = activeLine ? resolveWordProgress(activeLine, timeline, now) : 0;
         let progress = activeLine ? 1 : 0;
@@ -277,8 +285,8 @@ export const SpatialDioramaStage: React.FC<SpatialDioramaStageProps> = ({
         const settle = activeLine ? resolveHoldSettle(now - getLineRenderEndTime(activeLine)) : 1;
 
         const visibleHalf = frameHalfWidth(DIORAMA_HERO_DISTANCE, 65, 1.1) * DIORAMA_SAFE_FRAME_FRACTION;
-        const isGlide = comfortMode === 'glide';
-        const truck = isGlide
+        const isCalm = theme.animationIntensity === 'calm';
+        const truck = !isCalm
             ? resolveReadHeadTruck(rtl ? 1 - wordProgress : wordProgress, activeLineWidthRef.current, visibleHalf) * settle * 0.65
             : 0;
 
@@ -288,7 +296,7 @@ export const SpatialDioramaStage: React.FC<SpatialDioramaStageProps> = ({
         const baseY = frame.position.y + R.y * headR + U.y * headU;
         const baseZ = frame.position.z + R.z * headR + U.z * headU;
 
-        const shot = isGlide
+        const shot = !isCalm
             ? resolveShotOffset(shotKind, {
                 progress,
                 wordProgress,
@@ -312,30 +320,33 @@ export const SpatialDioramaStage: React.FC<SpatialDioramaStageProps> = ({
             poseZ - virtPosRef.current.z,
         );
 
-        if (!virtInitRef.current || (!isGlide && posGap > 0.01) || posGap > DIORAMA_SNAP_DISTANCE * 1.5) {
-            if (!virtInitRef.current || posGap > DIORAMA_SNAP_DISTANCE * 1.5) {
-                virtPosRef.current.set(poseX, poseY, poseZ);
-                virtVelRef.current.set(0, 0, 0);
-                virtYawRef.current = targetYaw;
-                virtInitRef.current = true;
-            } else {
-                // 定轴凝视模式：仅在换行瞬间以快速临界阻尼对齐至正前方，行中保持 100% 静止
-                const fastSmooth = 0.28;
-                const sx = smoothDamp(virtPosRef.current.x, poseX, virtVelRef.current.x, fastSmooth, delta);
-                const sy = smoothDamp(virtPosRef.current.y, poseY, virtVelRef.current.y, fastSmooth, delta);
-                const sz = smoothDamp(virtPosRef.current.z, poseZ, virtVelRef.current.z, fastSmooth, delta);
-                virtPosRef.current.set(sx.value, sy.value, sz.value);
-                virtVelRef.current.set(sx.velocity, sy.velocity, sz.velocity);
-                virtYawRef.current += shortestAngleDelta(virtYawRef.current, targetYaw) * (1 - Math.exp(-6.0 * delta));
-            }
+        if (!virtInitRef.current || posGap > DIORAMA_SNAP_DISTANCE * 1.5) {
+            virtLeadPosRef.current.set(poseX, poseY, poseZ);
+            virtPosRef.current.set(poseX, poseY, poseZ);
+            virtLeadYawRef.current = targetYaw;
+            virtYawRef.current = targetYaw;
+            virtInitRef.current = true;
         } else {
-            const smoothT = Math.max(0.55, motionParams.smoothTime * 1.15);
-            const sx = smoothDamp(virtPosRef.current.x, poseX, virtVelRef.current.x, smoothT, delta);
-            const sy = smoothDamp(virtPosRef.current.y, poseY, virtVelRef.current.y, smoothT, delta);
-            const sz = smoothDamp(virtPosRef.current.z, poseZ, virtVelRef.current.z, smoothT, delta);
-            virtPosRef.current.set(sx.value, sy.value, sz.value);
-            virtVelRef.current.set(sx.velocity, sy.velocity, sz.velocity);
-            virtYawRef.current += shortestAngleDelta(virtYawRef.current, targetYaw) * (1 - Math.exp(-2.2 * delta));
+            const speedRatio = THREE.MathUtils.clamp(0.42 / Math.max(0.15, motionParams.smoothTime), 0.65, 1.35);
+            const targetLambda = !isCalm ? 2.05 * speedRatio : 2.35;
+            const posLambda = !isCalm ? 1.38 * speedRatio : 1.72;
+            const yawLambda = !isCalm ? 1.28 * speedRatio : 1.58;
+
+            virtLeadPosRef.current.set(
+                THREE.MathUtils.damp(virtLeadPosRef.current.x, poseX, targetLambda, dt),
+                THREE.MathUtils.damp(virtLeadPosRef.current.y, poseY, targetLambda, dt),
+                THREE.MathUtils.damp(virtLeadPosRef.current.z, poseZ, targetLambda, dt),
+            );
+            virtPosRef.current.set(
+                THREE.MathUtils.damp(virtPosRef.current.x, virtLeadPosRef.current.x, posLambda, dt),
+                THREE.MathUtils.damp(virtPosRef.current.y, virtLeadPosRef.current.y, posLambda, dt),
+                THREE.MathUtils.damp(virtPosRef.current.z, virtLeadPosRef.current.z, posLambda, dt),
+            );
+
+            const leadYawGoal = virtLeadYawRef.current + shortestAngleDelta(virtLeadYawRef.current, targetYaw);
+            virtLeadYawRef.current = THREE.MathUtils.damp(virtLeadYawRef.current, leadYawGoal, targetLambda, dt);
+            const yawGoal = virtYawRef.current + shortestAngleDelta(virtYawRef.current, virtLeadYawRef.current);
+            virtYawRef.current = THREE.MathUtils.damp(virtYawRef.current, yawGoal, yawLambda, dt);
         }
 
         // 世界反向变换：仅绕垂直 Y 轴水平对齐（零 Roll / 零 Pitch），保证地平线 100% 稳固！
@@ -346,7 +357,7 @@ export const SpatialDioramaStage: React.FC<SpatialDioramaStageProps> = ({
         _scaledCam.copy(virtPosRef.current).multiplyScalar(SPATIAL_SCALE).applyAxisAngle(_yAxis, invYaw);
         rig.position.set(
             -_scaledCam.x,
-            LISTENER_EYE_Y + 0.12 - _scaledCam.y,
+            0.12 - _scaledCam.y,
             -_scaledCam.z,
         );
     });
@@ -386,7 +397,6 @@ export const SpatialDioramaStage: React.FC<SpatialDioramaStageProps> = ({
                 soulActiveEnabled={soulEnabled && (tuning.soulActiveEnabled ?? DEFAULT_DIORAMA_TUNING.soulActiveEnabled)}
                 gradientIntensity={gradientEnabled ? (tuning.gradientIntensity ?? DEFAULT_DIORAMA_TUNING.gradientIntensity) : 0}
                 keywordColoringEnabled={tuning.keywordColoringEnabled ?? DEFAULT_DIORAMA_TUNING.keywordColoringEnabled}
-                disableSceneFog={mrPassthrough}
             />
         </group>
     );

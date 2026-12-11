@@ -18,9 +18,9 @@ export const TRANSITION_DURATION = 3.2;
 /** World distance the incoming corridor is spawned from the outgoing one. Beyond the fog far plane (30),
  * so the new scene begins fully fogged/invisible and only reveals as the camera closes the gap. */
 export const TRANSITION_DISTANCE = 46;
-/** Peak roll (radians) the camera banks into its arc mid-flight, like a craft leaning through a turn -
- * zero at both ends. Small: enough to feel alive, never a dutch-tilt. */
-export const TRANSITION_BANK = 0.14;
+/** Peak roll (radians) the camera banks into its arc mid-flight, heavily restrained for VR horizon comfort -
+ * zero at both ends. */
+export const TRANSITION_BANK = 0.025;
 /** Fraction of the flight length the AIM point sweeps sideways at mid-flight (a graceful reframe/pan on
  * top of the bodily move), returning to the composed frame by the end. */
 export const TRANSITION_AIM_SWEEP = 0.14;

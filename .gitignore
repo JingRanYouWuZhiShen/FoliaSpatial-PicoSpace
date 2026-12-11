@@ -44,3 +44,4 @@ Desktop.ini
 local-music/
 logs/
 *.log
+.cert/

@@ -1,46 +1,86 @@
 // src/spatial/xrAnimationFrameRelay.ts
 // WebXR 沉浸会话期间，Chromium 会暂停 window.requestAnimationFrame，导致 Folia 的播放时钟、
 // 音频频谱分析与 2D/WebGL 可视化画布停帧。
-// 本模块仅在 gl.xr.isPresenting 为真期间接管 window.requestAnimationFrame，
-// 并在 WebXR useFrame 中同步 flush，确保音频桥与全部 Folia 原版可视化在 VR/MR 中持续流畅运行。
+// 本模块自应用启动起轻量追踪所有 pending 的 RAF 回调；在进入 WebXR 会话瞬间将所有在途循环无缝迁移至
+// WebXR useFrame 中同步 flush，退出会话时原样交还原生 RAF，杜绝任何已调度循环在进入 XR 时被冻结。
 
+interface TrackedRafEntry {
+    callback: FrameRequestCallback;
+    nativeId: number | null;
+}
+
+let installed = false;
 let relayEnabled = false;
 let nextRelayId = 1_000_000;
 let nativeRaf: typeof window.requestAnimationFrame | null = null;
 let nativeCaf: typeof window.cancelAnimationFrame | null = null;
 
-const queuedCallbacks = new Map<number, FrameRequestCallback>();
+const pendingCallbacks = new Map<number, TrackedRafEntry>();
 
-export const enableXrAnimationFrameRelay = (): void => {
-    if (relayEnabled || typeof window === 'undefined') return;
+const scheduleNativeEntry = (id: number, entry: TrackedRafEntry): void => {
+    if (!nativeRaf) return;
+    entry.nativeId = nativeRaf((ts: number) => {
+        const current = pendingCallbacks.get(id);
+        if (!current) return;
+        pendingCallbacks.delete(id);
+        current.nativeId = null;
+        current.callback(ts);
+    });
+};
+
+export const installXrAnimationFrameRelay = (): void => {
+    if (installed || typeof window === 'undefined') return;
     nativeRaf = window.requestAnimationFrame.bind(window);
     nativeCaf = window.cancelAnimationFrame.bind(window);
-    relayEnabled = true;
+    installed = true;
 
     window.requestAnimationFrame = (callback: FrameRequestCallback): number => {
         const id = nextRelayId++;
-        queuedCallbacks.set(id, callback);
+        const entry: TrackedRafEntry = { callback, nativeId: null };
+        pendingCallbacks.set(id, entry);
+        if (!relayEnabled) {
+            scheduleNativeEntry(id, entry);
+        }
         return id;
     };
 
     window.cancelAnimationFrame = (id: number): void => {
-        if (queuedCallbacks.delete(id)) {
+        const entry = pendingCallbacks.get(id);
+        if (entry) {
+            pendingCallbacks.delete(id);
+            if (entry.nativeId !== null) {
+                nativeCaf?.(entry.nativeId);
+                entry.nativeId = null;
+            }
             return;
         }
         nativeCaf?.(id);
     };
 };
 
-export const flushXrAnimationFrames = (nowMs: number): void => {
-    if (!relayEnabled || queuedCallbacks.size === 0) return;
+export const enableXrAnimationFrameRelay = (): void => {
+    installXrAnimationFrameRelay();
+    if (relayEnabled || typeof window === 'undefined') return;
+    relayEnabled = true;
 
-    const batch = Array.from(queuedCallbacks.entries());
-    queuedCallbacks.clear();
+    pendingCallbacks.forEach((entry) => {
+        if (entry.nativeId !== null) {
+            nativeCaf?.(entry.nativeId);
+            entry.nativeId = null;
+        }
+    });
+};
+
+export const flushXrAnimationFrames = (nowMs: number): void => {
+    if (!relayEnabled || pendingCallbacks.size === 0) return;
+
+    const batch = Array.from(pendingCallbacks.entries());
+    pendingCallbacks.clear();
 
     for (let i = 0; i < batch.length; i += 1) {
-        const [, callback] = batch[i];
+        const [, entry] = batch[i];
         try {
-            callback(nowMs);
+            entry.callback(nowMs);
         } catch (error) {
             console.error('[PicoSpatial] Error inside relayed animation frame:', error);
         }
@@ -51,21 +91,13 @@ export const disableXrAnimationFrameRelay = (): void => {
     if (!relayEnabled || typeof window === 'undefined') return;
     relayEnabled = false;
 
-    const restoredRaf = nativeRaf;
-    if (restoredRaf) {
-        window.requestAnimationFrame = restoredRaf;
-    }
-    if (nativeCaf) {
-        window.cancelAnimationFrame = nativeCaf;
-    }
-
-    if (queuedCallbacks.size > 0 && restoredRaf) {
-        const pending = Array.from(queuedCallbacks.values());
-        queuedCallbacks.clear();
-        for (let i = 0; i < pending.length; i += 1) {
-            restoredRaf(pending[i]);
-        }
+    if (nativeRaf) {
+        pendingCallbacks.forEach((entry, id) => {
+            if (entry.nativeId === null) {
+                scheduleNativeEntry(id, entry);
+            }
+        });
     } else {
-        queuedCallbacks.clear();
+        pendingCallbacks.clear();
     }
 };

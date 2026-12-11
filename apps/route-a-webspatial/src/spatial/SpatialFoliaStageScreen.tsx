@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { VisualizerSharedProps } from '../components/visualizer/definition';
@@ -16,21 +16,28 @@ const SCREEN_ARC_RAD = 0.52;
 const SCREEN_HEIGHT = 2.15;
 const SCREEN_SEGMENTS = 48;
 
-const DOM_TEXT_MODES = new Set<VisualizerMode>([
-    'classic',
-    'partita',
-    'tilt',
-    'cappella',
-    'claddagh',
-    'still',
-]);
+const DOM_TEXT_MODES = new Set<VisualizerMode>([]);
 
-const CENTERED_DOM_MODES = new Set<VisualizerMode>([
-    'partita',
-    'cappella',
-    'claddagh',
-    'still',
-]);
+const CENTERED_DOM_MODES = new Set<VisualizerMode>([]);
+
+/** 沿父链（不触发 getComputedStyle 强制回流）快速累乘内联可见性与透明度，兼容样式过渡包裹层 */
+const resolveElementInlineAlpha = (el: HTMLElement, stopAt: Element): number => {
+    let alpha = 1;
+    let cursor: HTMLElement | null = el;
+    while (cursor && cursor !== stopAt) {
+        const st = cursor.style;
+        if (st.display === 'none' || st.visibility === 'hidden') return 0;
+        if (st.opacity !== '') {
+            const parsed = Number(st.opacity);
+            if (Number.isFinite(parsed)) {
+                if (parsed <= 0.002) return 0;
+                alpha *= Math.min(1, parsed);
+            }
+        }
+        cursor = cursor.parentElement;
+    }
+    return alpha;
+};
 
 const roundedRectPath = (
     ctx: CanvasRenderingContext2D,
@@ -150,12 +157,10 @@ const buildCurvedScreenGeometry = (): THREE.BufferGeometry => {
 
 interface SpatialFoliaStageScreenProps {
     visualizerProps: VisualizerSharedProps & { mode: VisualizerMode };
-    mrPassthrough: boolean;
 }
 
 export const SpatialFoliaStageScreen: React.FC<SpatialFoliaStageScreenProps> = ({
     visualizerProps,
-    mrPassthrough,
 }) => {
     const geometry = useMemo(() => buildCurvedScreenGeometry(), []);
 
@@ -166,10 +171,15 @@ export const SpatialFoliaStageScreen: React.FC<SpatialFoliaStageScreenProps> = (
         const context = c.getContext('2d');
         const tex = new THREE.CanvasTexture(c);
         tex.colorSpace = THREE.SRGBColorSpace;
+        tex.generateMipmaps = false;
         tex.minFilter = THREE.LinearFilter;
         tex.magFilter = THREE.LinearFilter;
         return { canvas: c, ctx: context, texture: tex };
     }, []);
+
+    const lastDrawMsRef = useRef(0);
+    const lastCompositeKeyRef = useRef('');
+    const cachedSurfaceRef = useRef<Element | null>(null);
 
     useEffect(() => () => {
         geometry.dispose();
@@ -181,6 +191,7 @@ export const SpatialFoliaStageScreen: React.FC<SpatialFoliaStageScreenProps> = (
         const {
             mode,
             theme,
+            isDaylight,
             lines,
             currentLineIndex,
             songTitle,
@@ -189,43 +200,52 @@ export const SpatialFoliaStageScreen: React.FC<SpatialFoliaStageScreenProps> = (
             lyricsFontScale = 1,
         } = visualizerProps;
 
+        const nowMs = performance.now();
+        const compositeKey = `${mode}|${currentLineIndex}|${showText ? 1 : 0}|${songTitle ?? ''}`;
+        const keyChanged = compositeKey !== lastCompositeKeyRef.current;
+        // 巨幕 1600x900 纹理合成限频至 ~30fps（切句/切模式帧立即重绘），消除 90Hz 下每帧 5.7MB 同步 texImage2D 带宽阻塞
+        if (!keyChanged && nowMs - lastDrawMsRef.current < 32) {
+            return;
+        }
+        lastDrawMsRef.current = nowMs;
+        lastCompositeKeyRef.current = compositeKey;
+
         ctx.clearRect(0, 0, SCREEN_CANVAS_W, SCREEN_CANVAS_H);
         ctx.save();
         roundedRectPath(ctx, 2, 2, SCREEN_CANVAS_W - 4, SCREEN_CANVAS_H - 4, 36);
         ctx.clip();
 
-        // 底色：MR 模式下保持半透明玻璃底，VR 模式下使用原版主题背景色
-        ctx.fillStyle = mrPassthrough
-            ? 'rgba(10, 12, 18, 0.36)'
-            : (theme.backgroundColor || '#09090b');
-        ctx.fillRect(0, 0, SCREEN_CANVAS_W, SCREEN_CANVAS_H);
-
-        // 实时合成 Folia 原版播放页中的所有可见 <video> 与 <canvas> 图层
-        const surface = document.querySelector('[data-testid="player-visual-surface"]');
+        // 保持透明底（绝不填充 16:9 实心黑板或日间白板遮挡后方 360° 纯黑护眼星空）；
+        // 仅在存在激活 MV <video> 或样式自带不透明画布（如町景/隐喻/雾笺雨窗）时由源图层自身绘制画面。
+        let surface = cachedSurfaceRef.current;
+        if (!surface || !surface.isConnected) {
+            surface = document.querySelector('[data-testid="player-visual-surface"]');
+            cachedSurfaceRef.current = surface;
+        }
         if (surface) {
             const videos = surface.querySelectorAll('video');
             videos.forEach(video => {
                 if (video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+                    const alpha = resolveElementInlineAlpha(video, surface!);
+                    if (alpha <= 0.002) return;
+                    const prevAlpha = ctx.globalAlpha;
+                    ctx.globalAlpha = prevAlpha * alpha;
                     try {
                         drawCoverFit(ctx, video, video.videoWidth, video.videoHeight, SCREEN_CANVAS_W, SCREEN_CANVAS_H);
                     } catch {
                         // Ignore cross-origin video frames
                     }
+                    ctx.globalAlpha = prevAlpha;
                 }
             });
 
             const canvases = surface.querySelectorAll('canvas');
             canvases.forEach(srcCanvas => {
                 if (srcCanvas.width <= 0 || srcCanvas.height <= 0) return;
-                const style = window.getComputedStyle(srcCanvas);
-                if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) {
-                    return;
-                }
+                const alpha = resolveElementInlineAlpha(srcCanvas, surface!);
+                if (alpha <= 0.002) return;
                 const prevAlpha = ctx.globalAlpha;
-                const opacity = Number(style.opacity);
-                if (Number.isFinite(opacity) && opacity >= 0 && opacity < 1) {
-                    ctx.globalAlpha = opacity;
-                }
+                ctx.globalAlpha = prevAlpha * alpha;
                 try {
                     drawCoverFit(ctx, srcCanvas, srcCanvas.width, srcCanvas.height, SCREEN_CANVAS_W, SCREEN_CANVAS_H);
                 } catch {
@@ -241,8 +261,12 @@ export const SpatialFoliaStageScreen: React.FC<SpatialFoliaStageScreenProps> = (
             const anchorX = centered ? SCREEN_CANVAS_W * 0.5 : 140;
             const maxWidth = centered ? SCREEN_CANVAS_W - 240 : SCREEN_CANVAS_W - 280;
             const fontFamily = theme.fontFamily || 'system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif';
-            const textColor = theme.secondaryColor || theme.primaryColor || '#f8fafc';
-            const highlightColor = theme.primaryColor || theme.accentColor || '#ffffff';
+            const textColor = isDaylight
+                ? '#cbd5e1'
+                : (theme.secondaryColor || theme.primaryColor || '#e4e4e7');
+            const highlightColor = isDaylight
+                ? '#f4f4f5'
+                : (theme.primaryColor || theme.accentColor || '#f4f4f5');
             const scale = Math.min(1.25, Math.max(0.8, lyricsFontScale));
 
             ctx.textAlign = centered ? 'center' : 'left';
@@ -310,26 +334,21 @@ export const SpatialFoliaStageScreen: React.FC<SpatialFoliaStageScreenProps> = (
                 }
                 ctx.globalAlpha = 1;
             }
+            ctx.shadowColor = 'transparent';
+            ctx.shadowBlur = 0;
         }
 
-        ctx.restore();
-
-        // 细微圆角玻璃描边
-        ctx.save();
-        roundedRectPath(ctx, 2, 2, SCREEN_CANVAS_W - 4, SCREEN_CANVAS_H - 4, 36);
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.10)';
-        ctx.lineWidth = 2;
-        ctx.stroke();
         ctx.restore();
 
         texture.needsUpdate = true;
     });
 
     return (
-        <mesh position={[0, 1.62, -2.95]} geometry={geometry}>
+        <mesh position={[0, 0.07, -2.95]} geometry={geometry} renderOrder={5}>
             <meshBasicMaterial
                 map={texture}
                 transparent
+                depthWrite={false}
                 toneMapped={false}
             />
         </mesh>

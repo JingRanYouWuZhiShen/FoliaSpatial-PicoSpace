@@ -30,6 +30,7 @@ const PLAYER_BOTTOM_BAR_OFFSET_STORAGE_KEY = 'player_bottom_bar_offset';
 const PLAYER_CONTROL_SLOT_PRIMARY_STORAGE_KEY = 'player_control_slot_primary';
 const PLAYER_CONTROL_SLOT_SECONDARY_STORAGE_KEY = 'player_control_slot_secondary';
 const PLAYER_CAPSULE_ISLAND_STORAGE_KEY = 'player_capsule_island';
+const PLAYER_CAPSULE_SPATIAL_MIGRATED_KEY = 'player_capsule_spatial_xr_v1';
 
 /** All platforms default to the right; explicit choices are kept and malformed values ignored. */
 const readTitlebarSide = (): 'left' | 'right' => {
@@ -64,14 +65,24 @@ const readStoredPlayerControlSlot = (
     return isPlayerControlSlotActionId(saved) ? saved : fallback;
 };
 
-/** 浮岛清单（JSON 数组）；没存过、坏了都用默认。槽位里已有的去掉。 */
+/** 浮岛清单（JSON 数组）；没存过、坏了都用默认。槽位里已有的去掉。首次升级至空间版时把 spatial-xr 前置入浮岛，避免窄窗口截断或旧缓存缺失。 */
 const readStoredCapsuleIsland = (slots: readonly PlayerControlSlotActionId[]): PlayerControlSlotActionId[] => {
     const raw = readStoredString(PLAYER_CAPSULE_ISLAND_STORAGE_KEY);
     if (raw === null) {
+        setStoredString(PLAYER_CAPSULE_SPATIAL_MIGRATED_KEY, '1');
         return normalizeCapsuleIsland(DEFAULT_CAPSULE_ISLAND, slots);
     }
     try {
-        return normalizeCapsuleIsland(JSON.parse(raw), slots);
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && readStoredString(PLAYER_CAPSULE_SPATIAL_MIGRATED_KEY) !== '1') {
+            setStoredString(PLAYER_CAPSULE_SPATIAL_MIGRATED_KEY, '1');
+            if (!slots.includes('spatial-xr')) {
+                const migrated = normalizeCapsuleIsland(['spatial-xr', ...parsed.filter(x => x !== 'spatial-xr')], slots);
+                setStoredString(PLAYER_CAPSULE_ISLAND_STORAGE_KEY, JSON.stringify(migrated));
+                return migrated;
+            }
+        }
+        return normalizeCapsuleIsland(parsed, slots);
     } catch {
         return normalizeCapsuleIsland(DEFAULT_CAPSULE_ISLAND, slots);
     }

@@ -63,7 +63,7 @@ export const SlideActionButton: React.FC<SlideActionButtonProps> = ({
             ? 'translate-x-0 opacity-100'
             : supportsHover
                 ? 'translate-x-1/2 opacity-60 group-hover:translate-x-0 group-hover:opacity-100 md:translate-x-0 md:opacity-100 md:hover:scale-105'
-                : 'translate-x-1/2 opacity-60';
+                : 'translate-x-1/2 opacity-60 md:translate-x-0 md:opacity-100';
 
     const setDestinationFeedback = (progress: number) => {
         const icon = trackEndIconRef.current;

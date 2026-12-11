@@ -1,5 +1,7 @@
 import { Buffer } from 'buffer';
 import { installGlobalVisualizerFrameRateLimiter } from './utils/frameRateLimiter';
+import { installSpatialCanvasPreserveBuffer } from './spatial/spatialCanvasPreserveBuffer';
+import { installXrAnimationFrameRelay } from './spatial/xrAnimationFrameRelay';
 import { installConsoleLogCapture } from './utils/consoleLogBuffer';
 import { installDebugModule } from './services/debug/debugModule';
 import { installMemorySampleFeed } from './services/debug/memorySamples';
@@ -45,6 +47,8 @@ if (!isPerfCheckSurface) {
 // only even then: a packaged build has nothing to do with the answer, so it should not pay the
 // observer or the rows it retains.
 // if (import.meta.env.DEV) installCoverSizeAudit();
+installSpatialCanvasPreserveBuffer();
+installXrAnimationFrameRelay();
 installGlobalVisualizerFrameRateLimiter();
 
 void import('./bootstrap');

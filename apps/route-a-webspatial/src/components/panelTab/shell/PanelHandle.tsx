@@ -5,6 +5,7 @@ import { Settings2, X, Command } from 'lucide-react';
 import type { Theme } from '../../../types';
 import { usePlayerBottomBarBottomPx } from '../../../hooks/usePlayerBottomBarBottomPx';
 import { usePlayerOverlayObstacle } from '../../../hooks/usePlayerOverlayLayout';
+import { useIsXrHeadsetBrowser } from '../../../spatial/picoBrowserDetect';
 import { holdCompanionHover, releaseCompanionHover, useBottomDockStore, useIsDockCompactWithCapsule } from '../../../stores/useBottomDockStore';
 
 // src/components/panelTab/shell/PanelHandle.tsx
@@ -45,6 +46,7 @@ const PanelHandle: React.FC<PanelHandleProps> = ({
     // The button is in the way of a mod's player layout, as the open panel above it is.
     const { ref: layoutRef, invalidate: invalidateLayout } = usePlayerOverlayObstacle('panel-toggle', 'panel');
     const supportsHover = typeof window !== 'undefined' && window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+    const isXrBrowser = useIsXrHeadsetBrowser();
     const commandSlideRef = React.useRef<{ startX: number; startY: number; triggered: boolean; } | null>(null);
     const suppressToggleClickRef = React.useRef(false);
     const toggleButtonRef = React.useRef<HTMLButtonElement | null>(null);
@@ -71,11 +73,11 @@ const PanelHandle: React.FC<PanelHandleProps> = ({
             releaseCompanionHover(true);
         };
     }, [hideToggleButton]);
-    const toggleButtonMotionClass = (isOpen || isGuideLineVisible || isDragging || isDocked)
+    const toggleButtonMotionClass = (isOpen || isGuideLineVisible || isDragging || isDocked || isXrBrowser)
         ? 'translate-x-0 opacity-100'
         : supportsHover
             ? 'translate-x-1/2 opacity-60 group-hover:translate-x-0 group-hover:opacity-100 md:translate-x-0 md:opacity-100 md:hover:scale-105'
-            : 'translate-x-1/2 opacity-60';
+            : 'translate-x-1/2 opacity-60 md:translate-x-0 md:opacity-100';
     const setCommandDestinationFeedback = (progress: number) => {
         const iconContainer = trackEndIconRef.current;
         if (!iconContainer) {
@@ -269,10 +271,13 @@ const PanelHandle: React.FC<PanelHandleProps> = ({
             return;
         }
 
-        const deltaX = event.clientX - gesture.startX;
+        const rawDeltaX = event.clientX - gesture.startX;
         const deltaY = event.clientY - gesture.startY;
+        // XR 浏览器下预留 14px 扣扳机/捏合手腕微颤死区，防止普通点按时按钮左移错位
+        const deadzonePx = isXrBrowser ? 14 : 0;
+        const deltaX = rawDeltaX < -deadzonePx ? rawDeltaX + deadzonePx : 0;
         setToggleButtonDragFeedback(deltaX);
-        if (deltaX <= -PANEL_SLIDE_TRIGGER_PX && Math.abs(deltaX) > Math.abs(deltaY) * 1.2) {
+        if (rawDeltaX <= -PANEL_SLIDE_TRIGGER_PX && Math.abs(rawDeltaX) > Math.abs(deltaY) * 1.2) {
             gesture.triggered = true;
             suppressToggleClickRef.current = true;
             event.preventDefault();

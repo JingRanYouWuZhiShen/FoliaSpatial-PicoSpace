@@ -12,7 +12,6 @@ import {
 import {
     buildDioramaCloudGeometryData,
     buildDioramaCorridorGeometryData,
-    createDioramaBufferGeometry,
     createDioramaBandTracker,
     createDioramaParticleElasticState,
     DIORAMA_RIPPLE_COUNT,
@@ -24,6 +23,7 @@ import {
     stepDioramaBandTracker,
     stepDioramaEnvelope,
     stepDioramaParticleElasticResponse,
+    updateDioramaBufferGeometry,
     type DioramaBandSignal,
 } from './dioramaParticleModel';
 import {
@@ -201,15 +201,17 @@ export const DioramaParticleField: React.FC<DioramaParticleFieldProps> = ({
     readHeadLine,
     resetKey,
 }) => {
-    // The buffer and the detail ceiling its lattice can carry come from one build - the shader must clamp
-    // wave detail against the lattice it is actually drawing, so raising density genuinely buys finer
-    // ripples instead of aliasing them into scatter.
+    // Persistent BufferGeometry reused in place across lyric line shifts (no glGenBuffers/glDeleteBuffers churn).
+    const persistentGeometryRef = useRef<THREE.BufferGeometry | null>(null);
+    if (persistentGeometryRef.current === null) {
+        persistentGeometryRef.current = new THREE.BufferGeometry();
+    }
     const built = useMemo(() => {
         const data = mode === 'corridor'
             ? buildDioramaCorridorGeometryData(corridorSpans, density)
             : buildDioramaCloudGeometryData(clusters, density);
         return {
-            geometry: createDioramaBufferGeometry(data),
+            geometry: updateDioramaBufferGeometry(persistentGeometryRef.current, data),
             waveNumberMax: resolveWaveNumberMax(data.spacing),
         };
     }, [mode, clusters, corridorSpans, density]);
@@ -246,7 +248,9 @@ export const DioramaParticleField: React.FC<DioramaParticleFieldProps> = ({
     const formationRef = useRef(1);
     const lockedSecondsRef = useRef(FORMATION_SETTLE_SECONDS);
 
-    useEffect(() => () => { geometry.dispose(); }, [geometry]);
+    useEffect(() => () => {
+        persistentGeometryRef.current?.dispose();
+    }, []);
     useEffect(() => () => {
         material.dispose();
         glowMaterial.dispose();
@@ -370,11 +374,11 @@ export const DioramaParticleField: React.FC<DioramaParticleFieldProps> = ({
             : CLOUD_SWELL);
         const flow = isCorridor ? 1 : 0;
         const scatterDistance = isCorridor ? 6 : 1.4;
-        // Bigger, sparser points on the tunnel wall (the reference's cylinder uses size 2 vs the box 1.1).
-        const sizeBase = isCorridor ? 0.072 : 0.05;
-        // The corridor's swell rarely saturates, so pow(d,3) needs a bigger gain for a rolling region to
-        // visibly thicken and brighten - that growth is the reference's real signature, not the travel.
-        const sizeGain = isCorridor ? 0.34 : 0.3;
+        // Fine, airy point sizes tailored for PICO Space Pro high-PPD Micro-OLED nebula rendering.
+        const sizeBase = isCorridor ? 0.04 : 0.027;
+        const sizeGain = isCorridor ? 0.14 : 0.12;
+        const jitterAmplitude = isCorridor ? 0.09 : 0.18;
+        const jitterFreq = 0.24;
         // A simple brightness proxy from treble drives the palette's hot-colour shift (no spectral analysis).
         const centroid = Math.min(1, 0.2 + treble.sustained * 0.8);
         const viewportHeight = drawingBufferSizeRef.current.y;
@@ -391,10 +395,12 @@ export const DioramaParticleField: React.FC<DioramaParticleFieldProps> = ({
             u.uDetail.value = Math.min(1, treble.sustained * gain);
             u.uRippleSource.value = pool.sources;
             u.uRippleShape.value = pool.shapes;
-            u.uOffsetGain.value = mid.sustained * gain;
+            u.uOffsetGain.value = mid.sustained * gain * 0.45;
             u.uFlow.value = flow;
             u.uFormation.value = formationRef.current;
             u.uScatter.value = scatterDistance;
+            u.uJitterAmplitude.value = jitterAmplitude;
+            u.uJitterFreq.value = jitterFreq;
             u.uSizeBase.value = sizeBase;
             u.uSizeGain.value = sizeGain;
             u.uPulse.value = elasticPulse;
@@ -411,6 +417,7 @@ export const DioramaParticleField: React.FC<DioramaParticleFieldProps> = ({
                     geometry={geometry}
                     material={glowMaterial}
                     frustumCulled={false}
+                    raycast={() => null}
                     renderOrder={3}
                 />
             )}
@@ -418,6 +425,7 @@ export const DioramaParticleField: React.FC<DioramaParticleFieldProps> = ({
                 geometry={geometry}
                 material={material}
                 frustumCulled={false}
+                raycast={() => null}
                 renderOrder={4}
             />
         </>

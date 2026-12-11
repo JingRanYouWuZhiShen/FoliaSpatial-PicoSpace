@@ -11,7 +11,8 @@ import { resolveGlobal, type SequencerState } from './dioramaSequencer';
 // One line-local span of the always-on point tunnel. No audio triggers, no camera tracking, no morph:
 // the corridor is a fixed cylinder threaded straight along the flight path, so it can never drift off
 // centre or pop into a different shape. Rings are sampled from these spans in dioramaParticleModel.ts.
-export const DIORAMA_PARTICLE_CORRIDOR_RADIUS = 7.4;
+// Expanded ~1.5x (7.4 -> 11.1) for open, airy VR nebula breathing room around the lyric flight rail.
+export const DIORAMA_PARTICLE_CORRIDOR_RADIUS = 11.1;
 
 export interface DioramaParticleCorridorSpan {
     /** Path-centre world position where this line's tunnel section starts. */

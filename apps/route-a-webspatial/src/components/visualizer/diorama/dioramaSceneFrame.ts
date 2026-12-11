@@ -5,7 +5,9 @@ import { type DioramaLineRaster } from './dioramaTextRaster';
 import { DIORAMA_MOTE_LINES_AHEAD, DIORAMA_MOTE_LINES_BEHIND, dioramaMoteSlot, extendDioramaFrame, writeDioramaMoteLine } from './dioramaMoteField';
 import {
     ACTIVE_LINE_OPACITY,
+    LINE_ENTRY_GLOW_RAMP_SECONDS,
     LINE_FONT_SIZE,
+    MAX_UNIT_ADDITIVE_OPACITY,
     SOUL_ACTIVE_LIFT_EM,
     SOUL_ACTIVE_SWELL,
     SOUL_DETACH_LIFT_EM,
@@ -20,8 +22,15 @@ import {
     smoothstep01,
     stepEnvelope,
 } from './dioramaSceneConstants';
-import { resolveDioramaUnitFill, resolveFrameFitScale, resolveGradientEnergy, resolveTextLife } from './dioramaSceneUnits';
-import { type DampedThemeColors, type LyricUnit, type VisibleLineEntry } from './dioramaSceneTypes';
+import {
+    distanceToOrientedRect3D,
+    resolveDioramaUnitFill,
+    resolveFrameFitScale,
+    resolveGlowLife,
+    resolveGradientEnergy,
+    resolveTextLife,
+} from './dioramaSceneUnits';
+import { type DampedThemeColors, type LyricUnit, type PlacedUnitRaster, type VisibleLineEntry } from './dioramaSceneTypes';
 
 // src/components/visualizer/diorama/dioramaSceneFrame.ts
 // 镜台场景每帧的写入（由 DioramaScene 的 useFrame 调用，不持有 React 状态）：背景尘埃窗口跟着读头回收，
@@ -93,7 +102,8 @@ export interface DioramaNeighborLinesInput {
 
 /**
  * Fits each neighbour line to read well at the HERO distance (times its staging scale and the global
- * 字号 scale) - no billboarding, no live-distance rescale - and sets its opacity and tone.
+ * 字号 scale) - no billboarding, no live-distance rescale - and sets its opacity and tone using the
+ * exact 3D oriented-rectangle Near-Camera Fade so even wide/tilted lines vanish cleanly before the lens.
  */
 export const updateDioramaNeighborLines = ({
     visibleLines, globalIndex, transitionOutgoingIndex, meshes, materials, rasters, camPos, fov, aspect, lyricsFontScale, damped,
@@ -104,28 +114,30 @@ export const updateDioramaNeighborLines = ({
         const mat = materials.get(index);
         const raster = rasters.get(index);
         if (!mesh || !mat || !raster) return;
-        const worldWidth = raster.advancePx * (LINE_FONT_SIZE / raster.fontPx);
+        const worldPerPx = LINE_FONT_SIZE / raster.fontPx;
+        const worldWidth = raster.advancePx * worldPerPx;
         const fit = resolveFrameFitScale(worldWidth, DIORAMA_HERO_DISTANCE, fov, aspect) * placement.scale * lyricsFontScale;
         mesh.scale.setScalar(fit);
-        const life = resolveTextLife(mesh.position.distanceTo(camPos));
+        const halfWidth = (raster.canvasWidthPx * worldPerPx * fit) * 0.5;
+        const halfHeight = (raster.canvasHeightPx * worldPerPx * fit) * 0.5;
+        const rectDist = distanceToOrientedRect3D(camPos, mesh.position, mesh.quaternion, halfWidth, halfHeight);
+        const life = resolveTextLife(rectDist);
         if (isOutgoing) {
-            // Departing corridor: a soft primary-toned cluster the camera is flying away from; `life`
-            // fades it out as it recedes, the fog dresses the way down (see resolveOutgoingLineOpacity).
             mat.opacity = resolveOutgoingLineOpacity(index - (transitionOutgoingIndex ?? index)) * life;
             mat.color.copy(damped.primary);
         } else {
             const offset = index - globalIndex;
             mat.opacity = resolveNeighborLineOpacity(offset) * life;
-            // Past (already-sung) lines glow in the primary/bright tone as a lit trail; upcoming lines
-            // sit in the dim secondary tone, waiting in the dark.
             mat.color.copy(offset < 0 ? damped.primary : damped.secondary);
         }
+        mesh.visible = mat.opacity > 0.004;
     });
 };
 
 /** The active line's per-unit planes, filled by ref callbacks: base, additive glow, additive soul ghost. */
 export interface DioramaUnitPlanes {
     baseMats: Array<THREE.MeshBasicMaterial | null>;
+    baseMeshes: Array<THREE.Mesh | null>;
     glowMats: Array<THREE.MeshBasicMaterial | null>;
     glowMeshes: Array<THREE.Mesh | null>;
     soulMats: Array<THREE.MeshBasicMaterial | null>;
@@ -134,16 +146,22 @@ export interface DioramaUnitPlanes {
     unitGroups: Array<THREE.Group | null>;
 }
 
+const _invLineQuat = new THREE.Quaternion();
+const _camInLineFrame = new THREE.Vector3();
+
 export interface DioramaActiveUnitsInput {
     activeLineUnits: readonly LyricUnit[];
+    placedUnits: readonly PlacedUnitRaster[];
+    unitsGroup: THREE.Group;
+    fitScale: number;
+    camPos: THREE.Vector3;
+    lineStartTime: number;
     planes: DioramaUnitPlanes;
     lightVals: Float32Array | null;
     soulVals: Float32Array | null;
     now: number;
     delta: number;
-    life: number;
     breath: number;
-    powerEnv: number;
     damped: DampedThemeColors;
     keywordUnitColors: ReadonlyMap<number, THREE.Color>;
     glowIntensity: number;
@@ -153,24 +171,15 @@ export interface DioramaActiveUnitsInput {
 }
 
 /**
- * Per-unit reveal + the three INDEPENDENT follow-sing effects. The base reveal always runs; 普通辉光
- * lights the glow plane, 灵魂出窍 drives the ghost plane, 渐变 tints the base fill. Only material
- * colour/opacity and mesh transforms are written - nothing re-rasterises during a line.
+ * Per-unit reveal + the three INDEPENDENT follow-sing effects, equipped with per-glyph Near-Camera Fade,
+ * perceptual luminance-aware AdditiveBlending budget compression, and zero beat/cut white-flash pulses.
  */
 export const updateDioramaActiveUnits = ({
-    activeLineUnits, planes, lightVals, soulVals, now, delta, life, breath, powerEnv, damped,
+    activeLineUnits, placedUnits, unitsGroup, fitScale, camPos, lineStartTime,
+    planes, lightVals, soulVals, now, delta, breath, damped,
     keywordUnitColors, glowIntensity, soulIntensity, soulActiveEnabled, gradientIntensity,
 }: DioramaActiveUnitsInput) => {
-    // 渐变跟唱 strength tier. There is deliberately no line-level gate: each unit owns its own
-    // wake (resolveGradientEnergy), so a line hands over to the next simply by its units running
-    // out of wake, and nothing at line scope can re-tint a word that has already settled.
     const gradientStrength = Math.min(1.5, gradientIntensity);
-    // Sung-tint axis for this frame, from the theme's damped colours: normally the accent as
-    // is. When the palette is DEGENERATE (accent ~= primary - e.g. the built-in 墨染/素白
-    // themes ship the SAME colour for both, so any accent<->primary blend is mathematically
-    // invisible), the accent is blended toward a NEUTRAL grey offset in VALUE from the primary
-    // (darker on light-text themes, brighter on dark-text). Neutral, never a hue: amplifying
-    // the accent's sub-perceptual channel noise would tint a greyscale theme.
     const tintSeparation = Math.abs(damped.accent.r - damped.primary.r)
         + Math.abs(damped.accent.g - damped.primary.g)
         + Math.abs(damped.accent.b - damped.primary.b);
@@ -183,106 +192,111 @@ export const updateDioramaActiveUnits = ({
         _neutral.setRGB(targetLum, targetLum, targetLum);
         _sungTint.lerp(_neutral, deficit);
     }
-    // The gradient's DEEP anchor: a darker, hue-PRESERVING (multiply, not HSL - HSL would
-    // amplify channel noise into a fake hue) version of the sung-tint. The sung glyphs are
-    // dyed from the plain primary toward this, so the wave carries a deep, saturated,
-    // same-family colour that no palette washes out. The 强 tier makes the anchor deeper.
     const gradHot01 = Math.min(1, Math.max(0, (gradientStrength - 0.1) / 1.4));
     _gradDeep.copy(_sungTint).multiplyScalar(0.8 - 0.18 * gradHot01);
+
+    // Transform camera once into the active line's unscaled world-metric local frame for exact per-unit
+    // Near-Camera Fade (zero per-glyph quaternion multiplications and zero allocations).
+    _invLineQuat.copy(unitsGroup.quaternion).conjugate();
+    _camInLineFrame.subVectors(camPos, unitsGroup.position).applyQuaternion(_invLineQuat);
+
+    // Smooth soft-entry ramp at the beginning of a line cut so additive glow/soul never flashes on frame 0.
+    const lineEntryRamp = smoothstep01(clamp01((now - lineStartTime) / LINE_ENTRY_GLOW_RAMP_SECONDS));
 
     activeLineUnits.forEach((unit, i) => {
         const baseMat = planes.baseMats[i];
         if (!baseMat || !lightVals || !soulVals) return;
+        const placed = placedUnits[i];
+        const unitGroup = planes.unitGroups[i];
+        const unitCenterX = (placed ? placed.centerX : 0) * fitScale;
+        const unitCenterY = (unitGroup ? unitGroup.position.y : 0) * fitScale;
+        const unitHalfW = (placed ? placed.width * 0.5 : 0.25) * fitScale;
+        const unitHalfH = (placed ? placed.height * 0.5 : 0.25) * fitScale;
+        const dx = Math.max(0, Math.abs(_camInLineFrame.x - unitCenterX) - unitHalfW);
+        const dy = Math.max(0, Math.abs(_camInLineFrame.y - unitCenterY) - unitHalfH);
+        const unitDist = Math.hypot(dx, dy, _camInLineFrame.z);
+
+        const unitLife = resolveTextLife(unitDist);
+        const unitGlowLife = resolveGlowLife(unitDist);
+
         const isCurrent = now >= unit.startTime && now < unit.endTime;
         const sung = now >= unit.endTime;
         const span = Math.max(unit.endTime - unit.startTime, 0.001);
         const sungMix = sung ? 1 : isCurrent ? clamp01((now - unit.startTime) / span) : 0;
 
-        // Shared sung-state envelope: swells fast while this unit is sung, trails off after.
-        // It TIMES all three effects, but colour is written exactly once below.
-        lightVals[i] = stepEnvelope(lightVals[i], isCurrent ? 1 : 0, 14, 4.5, delta);
+        // Softened attack (6.0 vs 14) prevents instantaneous additive flash spikes when entering a word/beat.
+        lightVals[i] = stepEnvelope(lightVals[i], isCurrent ? 1 : 0, 6.0, 3.8, delta);
 
-        // 渐变跟唱 energy for this unit (its OWN follow-sing computation, alive with the other
-        // two effects off): a bounded wake that peaks as the unit is sung and relaxes to zero
-        // behind the singing - a wave travelling through the line, leaving each word back at its
-        // base colour. Unsung glyphs are untouched (energy 0).
         const gradientEnergy = resolveGradientEnergy(now, unit) * gradientStrength;
 
-        // BASE REVEAL (always on): dim while unsung, sweeping to full as the unit is sung.
-        // The gradient effect adds a small opacity lift on top.
+        // BASE REVEAL with per-unit Near-Camera Fade: vanishes completely before reaching the lens.
         baseMat.opacity = Math.min(
             1,
-            (UNSUNG_UNIT_OPACITY + (ACTIVE_LINE_OPACITY - UNSUNG_UNIT_OPACITY) * sungMix + 0.08 * Math.min(1, gradientEnergy)) * life
+            (UNSUNG_UNIT_OPACITY + (ACTIVE_LINE_OPACITY - UNSUNG_UNIT_OPACITY) * sungMix + 0.05 * Math.min(1, gradientEnergy)) * unitLife
         );
+        const baseMesh = planes.baseMeshes[i];
+        if (baseMesh) {
+            baseMesh.visible = baseMat.opacity > 0.004;
+        }
 
-        // ---- UNIFIED sung-colour state: the fill colour is computed exactly ONCE ----
-        // Glow and soul only READ this colour below (never re-dye), so stacking never double-
-        // deepens or over-saturates - and it is what makes them follow a keyword's own colour
-        // instead of glowing in the ordinary sung tint around AI-coloured glyphs.
-        //
-        // ONE base, ONE target, ONE interpolation driven by this unit's own sung progress:
-        //   unsung -> exactly damped.primary       sung -> target       after -> back to primary
-        // 关键字着色 changes only the TARGET. An AI keyword is a HIDDEN colour: it is not a
-        // resting colour and must never appear before the singing arrives, or a line shows its
-        // own answers ahead of itself. It emerges only as the unit is sung, everything else
-        // dyes toward the same colour, and it decays back to the plain lyric colour behind the
-        // singing. Ordinary units keep the shared sung tint as their target, exactly as before.
+        // ---- UNIFIED sung-colour state ----
         const unitTarget = keywordUnitColors.get(i)
             ?? (gradientIntensity > 0 ? _gradDeep : _sungTint);
-        // 渐变跟唱 times the dye when it is on (a pure, one-way function of this unit's own
-        // start/end - so a keyword emerges, peaks and decays with the word itself, and a seek
-        // or a loop recomputes it from the clock). Otherwise the shared baseline envelope does.
-        const unitProgress = gradientIntensity > 0 ? gradientEnergy : lightVals[i] * 1.15;
+        const unitProgress = gradientIntensity > 0 ? gradientEnergy : lightVals[i] * 1.1;
         resolveDioramaUnitFill(baseMat.color, damped.primary, unitTarget, unitProgress);
 
-        // 普通辉光 (visual layer only - reads the unified colour, never writes it): brightness
-        // rides the shared envelope, breath and the music-power envelope AFTER smoothing.
-        // CRITICAL: the glow plane NEVER scales or moves - a scaled/offset additive glyph
-        // copy reads as a displaced ghost (that displacement IS the soul-drift mechanism,
-        // owned by the soul plane below). The glow stays registered on the strokes.
+        // Perceptual luminance compression + quadratic early near-camera rolloff for all additive layers:
+        // prevents light/white themes or close viewing angles from saturating Micro-OLED pixels to pure white.
+        const lum = 0.2126 * baseMat.color.r + 0.7152 * baseMat.color.g + 0.0722 * baseMat.color.b;
+        const lumCompression = 1 / (1 + lum * 0.9);
+        const additiveScale = unitGlowLife * unitGlowLife * lineEntryRamp * lumCompression;
+
+        // 普通辉光 (decoupled from audio beat powerEnv spikes - smooth steady breath only):
         const glowStrength = Math.min(1.5, glowIntensity);
-        const glowLevel = lightVals[i] * life * breath * (0.6 + 0.4 * powerEnv) * glowStrength;
+        let nextGlowOpacity = Math.min(
+            UNIT_GLOW_MAX_OPACITY,
+            UNIT_GLOW_MAX_OPACITY * lightVals[i] * breath * 0.76 * glowStrength * additiveScale,
+        );
+
+        // 灵魂出窍 (softened attack 5.5 vs 12):
+        soulVals[i] = stepEnvelope(soulVals[i], isCurrent ? 1 : 0, 5.5, 2.2, delta);
+        const soulStrength = Math.min(1.5, soulIntensity);
+        const flightMix = sung ? smoothstep01(clamp01((now - unit.endTime) / SOUL_HANDOFF_SECONDS)) : 0;
+        const activeReach = soulActiveEnabled ? soulStrength : 0;
+        const onGlyph = (1 - flightMix) * activeReach;
+        const flown = flightMix * soulStrength;
+        let nextSoulOpacity = Math.min(
+            SOUL_MAX_OPACITY,
+            SOUL_MAX_OPACITY * soulVals[i] * (onGlyph + flown) * additiveScale,
+        );
+
+        // Enforce combined additive opacity budget across glow + soul so stacked additive quads never blow out.
+        const totalAdditive = nextGlowOpacity + nextSoulOpacity;
+        if (totalAdditive > MAX_UNIT_ADDITIVE_OPACITY) {
+            const budgetScale = MAX_UNIT_ADDITIVE_OPACITY / totalAdditive;
+            nextGlowOpacity *= budgetScale;
+            nextSoulOpacity *= budgetScale;
+        }
+
         const glowMat = planes.glowMats[i];
         const glowMesh = planes.glowMeshes[i];
         if (glowMat) {
-            glowMat.opacity = Math.min(1, UNIT_GLOW_MAX_OPACITY * glowLevel);
+            glowMat.opacity = nextGlowOpacity;
             glowMat.color.copy(baseMat.color);
         }
         if (glowMesh) {
-            glowMesh.visible = glowLevel > 0.012;
+            glowMesh.visible = nextGlowOpacity > 0.006;
         }
 
-        // 灵魂出窍 (visual layer only - reads the unified colour as its energy tint): TWO disjoint
-        // ghosts split by the glyph's PLAYBACK PHASE, read from the clock - NOT from the envelope
-        // magnitude (that was the leak: a short/fast glyph never lets soulVals reach 1, so
-        // `1-soulVals` fed the flight onto the glyph WHILE it was still being sung):
-        //   while CURRENT (now in [start,end)) -> registered ghost ON the glyph, the reading-
-        //     obstruction doubling            -> gated by the 当前字漂移 ON/OFF switch
-        //   once FINISHED (now >= end)         -> flight ghost rising, swelling and fading away, the trail
-        //     -> always on, at 灵魂出窍强度 (soulIntensity)
-        // `flightMix` is exactly 0 for the WHOLE time the glyph is current (sung is false then) and
-        // eases 0->1 over SOUL_HANDOFF_SECONDS after it finishes. 当前字漂移 is a plain on/off: ON lets
-        // the CURRENT glyph drift at the SAME soulIntensity as the trail; OFF holds it registered and
-        // clean (opacity/lift/swell all 0) until it finishes, while the trail still flies at full
-        // strength. The mix is continuous from 0 at the hand-off so nothing pops when the singing steps
-        // to the next glyph. soulVals stays the fade-in/out CHARGE (so the trail still fades as it
-        // flies). With 当前字漂移 ON, opacity collapses to SOUL_MAX*life*soulVals - the old look.
-        soulVals[i] = stepEnvelope(soulVals[i], isCurrent ? 1 : 0, 12, 2.2, delta);
         const soulMat = planes.soulMats[i];
         const soulMesh = planes.soulMeshes[i];
         if (soulMat && soulMesh) {
-            const soulStrength = Math.min(1.5, soulIntensity);       // 灵魂出窍强度: drives both phases
-            const flightMix = sung ? smoothstep01(clamp01((now - unit.endTime) / SOUL_HANDOFF_SECONDS)) : 0;
-            // 当前字漂移 ON => the current glyph drifts at the same strength as everything else; OFF => 0.
-            const activeReach = soulActiveEnabled ? soulStrength : 0;
-            const onGlyph = (1 - flightMix) * activeReach;   // registered doubling, current glyph only
-            const flown = flightMix * soulStrength;          // out-of-body flight, finished glyph only
             soulMat.color.copy(baseMat.color);
-            soulMat.opacity = Math.min(1, SOUL_MAX_OPACITY * life * soulVals[i] * (onGlyph + flown));
+            soulMat.opacity = nextSoulOpacity;
             soulMesh.position.y = LINE_FONT_SIZE * (SOUL_ACTIVE_LIFT_EM * onGlyph + SOUL_DETACH_LIFT_EM * flown);
             const soulSwell = 1 + SOUL_ACTIVE_SWELL * onGlyph + SOUL_DETACH_SWELL * flown;
             soulMesh.scale.set(soulSwell, soulSwell, 1);
-            soulMesh.visible = soulMat.opacity > 0.015;
+            soulMesh.visible = nextSoulOpacity > 0.006;
         }
     });
 };

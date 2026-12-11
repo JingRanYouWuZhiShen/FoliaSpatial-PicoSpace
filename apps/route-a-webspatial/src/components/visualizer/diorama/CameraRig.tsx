@@ -21,7 +21,6 @@ import {
     resolveHoldSettle,
     resolveReadHeadTruck,
     resolveShotOffset,
-    smoothDamp,
 } from './cameraPath';
 import { resolveGlobal, type SequencerState } from './dioramaSequencer';
 import {
@@ -94,10 +93,10 @@ const ALIGN_SHOT_CEILING: Record<DioramaShotKind, number> = {
 const ALIGN_LEAD_IN = 0.6;
 const ALIGN_SETTLE = 0.35;
 const ALIGN_RELEASE = 1.0;
-const ALIGN_RATE = 1.2;
-// How fast the smoothed alignment orientation pans toward a new line's text plane (per-second rate) -
-// low enough that squaring up on a differently-tilted line reads as a deliberate camera move.
-const ALIGN_TURN_RATE = 2.6;
+const ALIGN_RATE = 0.85;
+// How fast the smoothed alignment orientation pans toward a new line's text plane (per-second lambda) -
+// tuned low for 90Hz/120Hz VR comfort so squaring up on a tilted line glides without abrupt rotation.
+const ALIGN_TURN_RATE = 1.35;
 // Keep-in-frame guarantee: after the orientation blend, the read-head must sit within this fraction
 // of the half-FOV (the tighter of vertical/horizontal). If alignment has rotated it further out (big
 // lateral shot offsets in chaotic mode), the orientation is pulled back just enough - the lyric can
@@ -126,17 +125,19 @@ const _camForward = new THREE.Vector3();
 const _targetQuat = new THREE.Quaternion();
 // Transition-flight scratch (no per-frame alloc): target pose, aim point, and the pure look-at quat.
 const _flightTo = new THREE.Vector3();
-// Transition flight: the follow's smooth-time starts here (a slow sweep) and eases to the normal value;
-// the bowed arc's mid-flight peak height is this fraction of the flight length.
-const FLIGHT_SMOOTH_TIME = 1.1;
-const FLIGHT_ARC_FRAC = 0.16;
+// Frame-rate independent two-stage THREE.MathUtils.damp lambdas (low coefficients eliminate abrupt
+// line-switch acceleration/braking across 60Hz/90Hz/120Hz displays).
+const BASE_TARGET_LAMBDA = 2.2;
+const BASE_POS_LAMBDA = 1.55;
+const BASE_LOOK_LAMBDA = 1.75;
+const FLIGHT_TARGET_LAMBDA = 1.05;
+const FLIGHT_POS_LAMBDA = 0.82;
+const FLIGHT_LOOK_LAMBDA = 0.92;
+const FLIGHT_ARC_FRAC = 0.14;
 
-// DECOUPLED orientation pipeline: the aim, the reading-alignment blend and the keep-in-frame clamp
-// only ever compose a TARGET orientation - they are allowed to kink (threshold crossings, weight
-// changes, fast shot sweeps). The camera's real orientation is written in exactly ONE place: a
-// quaternion low-pass follower chasing that target at this rate. Any discontinuity upstream becomes
-// a smooth turn downstream - twitching is structurally impossible, in any intensity mode.
-const ORIENT_FOLLOW_RATE = 4.2;
+// DECOUPLED orientation pipeline: low-lambda quaternion follower chasing the composed target via
+// THREE.MathUtils.damp so upstream target transitions glide silkily at 90Hz/120Hz.
+const ORIENT_FOLLOW_RATE = 2.1;
 
 // Grapheme-reveal fraction (0..1) of a line at `now`, interpolating within the active grapheme so it is
 // continuous. Mirrors the reveal math in DioramaScene so the camera tracks the same read position the
@@ -181,10 +182,11 @@ const CameraRig: React.FC<CameraRigProps> = ({
         side: 1,
         flightLen: 1,
     });
+    const leadPosRef = useRef(new THREE.Vector3(0, 0.6, 9));
     const posRef = useRef(new THREE.Vector3(0, 0.6, 9));
-    const posVelRef = useRef(new THREE.Vector3(0, 0, 0));
+    const leadLookRef = useRef(new THREE.Vector3(0, 0, -10));
     const lookRef = useRef(new THREE.Vector3(0, 0, -10));
-    const lookVelRef = useRef(new THREE.Vector3(0, 0, 0));
+    const posInitRef = useRef(false);
     // Smoothed reading-alignment weight (0 = free spatial look, 1 = fully squared on the lyric plane).
     const alignRef = useRef(0);
     // Smoothed alignment ORIENTATION: the target text-plane pose jumps instantly at a line change (new
@@ -217,11 +219,12 @@ const CameraRig: React.FC<CameraRigProps> = ({
         [resolved, motion.weaveScale]
     );
 
-    useFrame((state, delta) => {
+    useFrame((state, rawDelta) => {
         // Frame-lock: if the index can't resolve to a real path frame this frame (a transient during a
         // song swap), HOLD the current pose rather than compute one from the origin default frame - a
         // held pose is invisible, an origin snap is a twitch. The camera never renders a default pose.
         if (!resolved) return;
+        const dt = Math.min(Math.max(rawDelta, 1 / 240), 0.05);
         const now = currentTime.get();
         const wordProgress = line ? resolveWordProgress(line, timeline, now) : 0;
         // Time-progress through the line (0 at start, 1 once fully sung / held in a gap) - drives the arc.
@@ -279,13 +282,6 @@ const CameraRig: React.FC<CameraRigProps> = ({
         const poseZ = baseZ + R.z * offRight + U.z * offUp - F.z * offBack;
 
         // ── Cinematic transition flight (flavours the normal follow, never replaces it) ────────────
-        // On an epoch bump (song change / loop) `pose` now belongs to the incoming corridor far away.
-        // Instead of a rigid path that ignores the live target, the flight FLAVOURS the normal follow for
-        // TRANSITION_DURATION: it suppresses the seek-snap (the big jump is flown, not cut), stretches the
-        // smooth-time to a slow sweep that eases back to normal, and adds a decaying perpendicular ARC +
-        // BANK + aim SWEEP. Because the underlying move stays a SmoothDamp toward the LIVE pose, a song that
-        // is already singing (its read-head stepping forward mid-flight) is tracked smoothly - no juddering
-        // toward a stale target, no snap onto the current lyric at the end, no fixed path to go stale.
         const flight = flightRef.current;
         if (transitionEpoch !== flight.epoch && transitionEpoch > 0) {
             flight.epoch = transitionEpoch;
@@ -304,75 +300,74 @@ const CameraRig: React.FC<CameraRigProps> = ({
             if (te >= 1) flight.flying = false;
             else flying = true;
         }
-        // Longer smooth-time at the start easing to normal; a sin^2 envelope for the arc/bank/sweep. sin^2
-        // is zero in BOTH value AND velocity at te=0 and te=1 (unlike plain sin, whose velocity is nonzero
-        // at the ends) - so the arc offset releases with zero speed as the flight lands, instead of being
-        // dropped mid-motion and kicking the camera (the little bounce right before the next lyric).
-        const followSmooth = flying
-            ? FLIGHT_SMOOTH_TIME + (motion.smoothTime - FLIGHT_SMOOTH_TIME) * transitionEase(te)
-            : motion.smoothTime;
+        const speedRatio = THREE.MathUtils.clamp(0.42 / Math.max(0.15, motion.smoothTime), 0.65, 1.45);
+        const flightEase = flying ? transitionEase(te) : 1;
+        const targetLambda = THREE.MathUtils.lerp(FLIGHT_TARGET_LAMBDA, BASE_TARGET_LAMBDA * speedRatio, flightEase);
+        const posLambda = THREE.MathUtils.lerp(FLIGHT_POS_LAMBDA, BASE_POS_LAMBDA * speedRatio, flightEase);
+        const lookLambda = THREE.MathUtils.lerp(FLIGHT_LOOK_LAMBDA, BASE_LOOK_LAMBDA * speedRatio, flightEase);
+
         const swayEnv = flying ? Math.sin(Math.PI * te) ** 2 : 0;
         const arcMag = swayEnv * flight.flightLen * FLIGHT_ARC_FRAC;
         const sweepMag = swayEnv * flight.flightLen * TRANSITION_AIM_SWEEP * flight.side;
         const bank = swayEnv * TRANSITION_BANK * flight.side;
 
-        // SmoothDamp the camera toward the pose (critically damped, carries velocity -> smooth ease in and
-        // out even when the read-head steps at a line change). Snap only on a real seek (a big jump while
-        // NOT flying); a flight's far jump is flown by the stretched smooth-time above.
+        // Frame-rate independent two-stage THREE.MathUtils.damp toward the pose (90Hz/120Hz silky glide,
+        // eliminating abrupt acceleration/braking on stepped line switches). Snap only on initial mount or real seek.
         const posGap = Math.hypot(poseX - posRef.current.x, poseY - posRef.current.y, poseZ - posRef.current.z);
-        const snapped = !flying && posGap > DIORAMA_SNAP_DISTANCE;
+        const snapped = !posInitRef.current || (!flying && posGap > DIORAMA_SNAP_DISTANCE);
         if (snapped) {
+            leadPosRef.current.set(poseX, poseY, poseZ);
             posRef.current.set(poseX, poseY, poseZ);
-            posVelRef.current.set(0, 0, 0);
         } else {
-            const sx = smoothDamp(posRef.current.x, poseX, posVelRef.current.x, followSmooth, delta);
-            const sy = smoothDamp(posRef.current.y, poseY, posVelRef.current.y, followSmooth, delta);
-            const sz = smoothDamp(posRef.current.z, poseZ, posVelRef.current.z, followSmooth, delta);
-            posRef.current.set(sx.value, sy.value, sz.value);
-            posVelRef.current.set(sx.velocity, sy.velocity, sz.velocity);
+            leadPosRef.current.set(
+                THREE.MathUtils.damp(leadPosRef.current.x, poseX, targetLambda, dt),
+                THREE.MathUtils.damp(leadPosRef.current.y, poseY, targetLambda, dt),
+                THREE.MathUtils.damp(leadPosRef.current.z, poseZ, targetLambda, dt),
+            );
+            posRef.current.set(
+                THREE.MathUtils.damp(posRef.current.x, leadPosRef.current.x, posLambda, dt),
+                THREE.MathUtils.damp(posRef.current.y, leadPosRef.current.y, posLambda, dt),
+                THREE.MathUtils.damp(posRef.current.z, leadPosRef.current.z, posLambda, dt),
+            );
         }
-        // The bowed ARC is a decaying visual offset ON TOP of the damped follow (never stored in posRef, so
-        // it can't accumulate or kink the handoff): a perpendicular bow plus an upward crane lift.
+        // The bowed ARC is a decaying visual offset ON TOP of the damped follow (never stored in posRef).
         camera.position.set(
             posRef.current.x + flight.perp.x * arcMag,
             posRef.current.y + flight.perp.y * arcMag + arcMag * 0.5,
             posRef.current.z + flight.perp.z * arcMag
         );
 
-        // Aim beside the read-head by the line's compositional look offset (rule-of-thirds framing: the
-        // text sits off-centre, the formation fills the rest), SmoothDamped the same way so the look flows
-        // with the camera. During a flight the aim also SWEEPS sideways (a graceful mid-flight reframe).
+        // Aim beside the read-head by the line's compositional look offset, damped with two-stage
+        // THREE.MathUtils.damp so lookAt glides in lockstep with the camera across 90Hz/120Hz frames.
         const lookOff = placement.lookR * settle;
         const lookX = baseX + R.x * lookOff + flight.perp.x * sweepMag;
         const lookY = baseY + R.y * lookOff + flight.perp.y * sweepMag;
         const lookZ = baseZ + R.z * lookOff + flight.perp.z * sweepMag;
         const lookGap = Math.hypot(lookX - lookRef.current.x, lookY - lookRef.current.y, lookZ - lookRef.current.z);
-        if (!flying && lookGap > DIORAMA_SNAP_DISTANCE) {
+        if (!posInitRef.current || (!flying && lookGap > DIORAMA_SNAP_DISTANCE)) {
+            leadLookRef.current.set(lookX, lookY, lookZ);
             lookRef.current.set(lookX, lookY, lookZ);
-            lookVelRef.current.set(0, 0, 0);
         } else {
-            const lx = smoothDamp(lookRef.current.x, lookX, lookVelRef.current.x, followSmooth, delta);
-            const ly = smoothDamp(lookRef.current.y, lookY, lookVelRef.current.y, followSmooth, delta);
-            const lz = smoothDamp(lookRef.current.z, lookZ, lookVelRef.current.z, followSmooth, delta);
-            lookRef.current.set(lx.value, ly.value, lz.value);
-            lookVelRef.current.set(lx.velocity, ly.velocity, lz.velocity);
+            leadLookRef.current.set(
+                THREE.MathUtils.damp(leadLookRef.current.x, lookX, targetLambda, dt),
+                THREE.MathUtils.damp(leadLookRef.current.y, lookY, targetLambda, dt),
+                THREE.MathUtils.damp(leadLookRef.current.z, lookZ, targetLambda, dt),
+            );
+            lookRef.current.set(
+                THREE.MathUtils.damp(lookRef.current.x, leadLookRef.current.x, lookLambda, dt),
+                THREE.MathUtils.damp(lookRef.current.y, leadLookRef.current.y, lookLambda, dt),
+                THREE.MathUtils.damp(lookRef.current.z, leadLookRef.current.z, lookLambda, dt),
+            );
         }
+        posInitRef.current = true;
 
         // Reset up before every lookAt: three.js derives roll from `camera.up` at lookAt time. Forcing
         // world-up keeps the horizon level (no roll/dutch tilt) even as the aim swings along the path.
         camera.up.copy(UP);
         camera.lookAt(lookRef.current);
 
-        // Reading-alignment (回正): ease the camera's orientation toward the TEXT PLANE's orientation,
-        // weighted by readNeed x the shot's alignment ceiling (see ALIGN_SHOT_CEILING). Matching the
-        // text's basis means the view axis squares toward the lyric AND the camera's up follows the
-        // line's roll - a staged tilted line reads near-level on screen. Position keeps its shot
-        // offsets, so the framing keeps its spatial feel.
-        //
-        // The TARGET pose jumps at every line change (new basis, new roll/yaw), so the camera chases a
-        // SMOOTHED copy of it (alignQuatRef, always tracking - even at weight 0 - so it is never stale
-        // when a line starts): re-aligning to the next line's tilt is thereby itself a smooth pan/roll
-        // camera move, never a cut. A position snap (seek) hard-resets it alongside.
+        // Reading-alignment (回正): ease the camera's orientation toward the TEXT PLANE's orientation
+        // using frame-rate independent THREE.MathUtils.damp slerp weights.
         _alignRight.set(R.x, R.y, R.z);
         _alignUp.set(U.x, U.y, U.z);
         _alignFwd.set(-F.x, -F.y, -F.z);
@@ -384,12 +379,10 @@ const CameraRig: React.FC<CameraRigProps> = ({
             alignQuatRef.current.copy(_alignQuat);
             alignQuatInitRef.current = true;
         } else {
-            alignQuatRef.current.slerp(_alignQuat, 1 - Math.exp(-ALIGN_TURN_RATE * delta));
+            alignQuatRef.current.slerp(_alignQuat, THREE.MathUtils.damp(0, 1, ALIGN_TURN_RATE, dt));
         }
 
-        // Continuous reading-need: smooth ramps around the sung window (never a binary state), scaled
-        // by the current shot's own alignment ceiling so expressive moves keep their character. Gaps
-        // ramp to zero - the spatial moves between lines stay completely free.
+        // Continuous reading-need: smooth ramps around the sung window (never a binary state).
         let readTarget = 0;
         if (line) {
             const renderEnd = getLineRenderEndTime(line);
@@ -397,17 +390,12 @@ const CameraRig: React.FC<CameraRigProps> = ({
             const rampOut = 1 - smoothstep01((now - renderEnd) / ALIGN_RELEASE);
             readTarget = Math.min(rampIn, rampOut) * (ALIGN_SHOT_CEILING[shotKind] ?? 0.7);
         }
-        alignRef.current += (readTarget - alignRef.current) * (1 - Math.exp(-ALIGN_RATE * delta));
+        alignRef.current = THREE.MathUtils.damp(alignRef.current, readTarget, ALIGN_RATE, dt);
 
-        // ---- Orientation TARGET composition (allowed to kink) ----
-        // camera.lookAt above produced the pure aim orientation; everything from here composes a
-        // target only - nothing below this block writes the camera directly.
+        // ---- Orientation TARGET composition ----
         _lookQuat.copy(camera.quaternion);
         _targetQuat.copy(_lookQuat).slerp(alignQuatRef.current, alignRef.current);
 
-        // Keep-in-frame on the TARGET: if the alignment blend would carry the read-head out of the
-        // safe cone (large lateral shot offsets, chaotic mode), pull the target back toward the pure
-        // aim just enough. Any threshold kink this creates is absorbed by the follower below.
         _viewDir.subVectors(lookRef.current, camera.position).normalize();
         _camForward.set(0, 0, -1).applyQuaternion(_targetQuat);
         const offAxisAngle = _camForward.angleTo(_viewDir);
@@ -419,17 +407,13 @@ const CameraRig: React.FC<CameraRigProps> = ({
         }
 
         // ---- Orientation FOLLOWER (the only writer of camera.quaternion) ----
-        // A quaternion low-pass chasing the composed target: upstream kinks become smooth turns.
-        // Seeks (position snaps) hard-reset it so a jump-cut stays a clean cut.
         if (snapped || !orientInitRef.current) {
             orientRef.current.copy(_targetQuat);
             orientInitRef.current = true;
         } else {
-            orientRef.current.slerp(_targetQuat, 1 - Math.exp(-ORIENT_FOLLOW_RATE * delta));
+            orientRef.current.slerp(_targetQuat, THREE.MathUtils.damp(0, 1, ORIENT_FOLLOW_RATE, dt));
         }
         camera.quaternion.copy(orientRef.current);
-        // Decaying bank INTO the arc (visual only, like the position arc): a roll about the view axis that
-        // peaks mid-flight and is zero by the end, so it releases seamlessly into the level follow.
         if (bank !== 0) camera.rotateZ(bank);
     });
 

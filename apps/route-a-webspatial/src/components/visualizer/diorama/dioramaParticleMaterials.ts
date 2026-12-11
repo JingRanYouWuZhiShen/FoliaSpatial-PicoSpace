@@ -45,8 +45,8 @@ export const getDioramaParticleContrastRatio = (
 // the far layer is meant to sit back. Luminance is linear in RGB and the shader's gradient blend of
 // primary/accent/secondary is a convex mix in linear space, so a mix of three colours that each clear the
 // target clears it too; certifying the three individually certifies every point.
-const CALM_EMISSION = 0.92 * 0.95;
-const CONTRAST_LAYER_ALPHA = 0.72;
+const CALM_EMISSION = 0.88 * 0.92;
+const CONTRAST_LAYER_ALPHA = 0.56;
 
 const asDisplayed = (color: THREE.Color, background: THREE.Color): THREE.Color => {
     const src = color.clone().multiplyScalar(CALM_EMISSION).convertLinearToSRGB();
@@ -128,8 +128,10 @@ const buildUniforms = (colors: DioramaParticleColors, glowPass: number, glowInte
     uFlow: { value: 1 },          // self-travel of the corridor's idle breath
     uFormation: { value: 1 },     // 1 = formed, 0 = dispersed (song-change dissolve)
     uScatter: { value: 4 },       // how far points fly out while dispersing
-    uSizeBase: { value: 0.052 },  // world point size of a calm point
-    uSizeGain: { value: 0.3 },    // size a fully-reaching point gains - the reference's real "amplitude"
+    uJitterAmplitude: { value: 0.18 }, // low-frequency 3D noise floating offset amplitude (fraction of localRadius)
+    uJitterFreq: { value: 0.24 },      // low-frequency 3D noise temporal drift speed
+    uSizeBase: { value: 0.027 },  // fine airy world point size of a calm nebula point
+    uSizeGain: { value: 0.12 },   // restrained crest growth so particles stay translucent star points
     uPulse: { value: 1 },         // gentle whole-body beat scale
     uSpectralCentroid: { value: 0.5 },
     uViewportHeight: { value: 1 },

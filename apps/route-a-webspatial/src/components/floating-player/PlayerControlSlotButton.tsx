@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
+import { useIsXrHeadsetBrowser } from '../../spatial/picoBrowserDetect';
 import { resolvePlayerControlSlot, type PlayerControlSlotActionId, type PlayerControlSlotContext } from './playerControlSlotActions';
 
 // src/components/floating-player/PlayerControlSlotButton.tsx
@@ -48,6 +49,9 @@ const PlayerControlSlotButton: React.FC<PlayerControlSlotButtonProps> = ({
     // 正在按住、还没到长按：只在按下、松开、取消、触发时翻转，不跟指针移动。
     const [isPressing, setIsPressing] = useState(false);
     const reduceMotion = useReducedMotion();
+    const isXrBrowser = useIsXrHeadsetBrowser();
+    const effectiveLongPressMs = isXrBrowser ? 680 : LONG_PRESS_MS;
+    const effectiveLongPressSlopPx = isXrBrowser ? 28 : LONG_PRESS_SLOP_PX;
 
     const cancelLongPress = () => {
         if (longPressRef.current) {
@@ -114,12 +118,12 @@ const PlayerControlSlotButton: React.FC<PlayerControlSlotButtonProps> = ({
                         suppressClickRef.current = true;
                         setIsPressing(false);
                         onCustomize?.(target.getBoundingClientRect());
-                    }, LONG_PRESS_MS),
+                    }, effectiveLongPressMs),
                 };
             }}
             onPointerMove={(e) => {
                 const press = longPressRef.current;
-                if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > LONG_PRESS_SLOP_PX) {
+                if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > effectiveLongPressSlopPx) {
                     cancelLongPress();
                 }
             }}
@@ -137,7 +141,7 @@ const PlayerControlSlotButton: React.FC<PlayerControlSlotButtonProps> = ({
                 ...(reduceMotion ? null : {
                     transform: isPressing ? 'scale(0.88)' : 'scale(1)',
                     transition: isPressing
-                        ? `transform ${LONG_PRESS_MS - PRESS_FEEDBACK_DELAY_MS}ms cubic-bezier(0.2, 0.8, 0.2, 1) ${PRESS_FEEDBACK_DELAY_MS}ms, background-color 150ms`
+                        ? `transform ${effectiveLongPressMs - PRESS_FEEDBACK_DELAY_MS}ms cubic-bezier(0.2, 0.8, 0.2, 1) ${PRESS_FEEDBACK_DELAY_MS}ms, background-color 150ms`
                         : 'transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1), background-color 150ms',
                 }),
             }}
@@ -173,7 +177,7 @@ const PlayerControlSlotButton: React.FC<PlayerControlSlotButtonProps> = ({
                             animate={{
                                 pathLength: 1,
                                 transition: {
-                                    duration: (LONG_PRESS_MS - PRESS_FEEDBACK_DELAY_MS) / 1000,
+                                    duration: (effectiveLongPressMs - PRESS_FEEDBACK_DELAY_MS) / 1000,
                                     delay: PRESS_FEEDBACK_DELAY_MS / 1000,
                                     ease: 'linear',
                                 },

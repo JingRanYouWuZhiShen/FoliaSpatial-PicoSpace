@@ -10,6 +10,7 @@ import { getSizedCoverUrl } from '../../utils/coverUrl';
 import { isMainAppSurface } from '../../utils/appSurface';
 import { FoliumStageLayerSlot } from '../../mods/folium/registries/stageLayers';
 import { useSurfaceShowing } from '../app/playback/surface/surfaceShowing';
+import { usePicoSpatialStore } from '../../spatial/usePicoSpatialStore';
 
 // src/components/visualizer/VisualizerBackdrop.tsx
 // What a lyric style is drawn over: the background, and the video layer above it. VisualizerRenderer
@@ -123,6 +124,9 @@ const VisualizerBackdrop: React.FC<VisualizerBackdropProps> = ({ entry, props, t
     // A source's picture shows under the player page (playback.surface): the background is left out over it,
     // and the lyrics, the subtitles and the stage layers stay on top. Previews draw their own as ever.
     const surfaceShowing = useSurfaceShowing() && !props.isPreviewMode && !props.staticMode;
+    // 进入 VR 全景期间由 360° SpatialCloudCrystalEnvironment 统一承载深空背景，停挂后台隐藏的 2D 背景画布（保留 VideoLayer 与样式自身场景）
+    const isSpatialActive = usePicoSpatialStore(state => state.xrMode !== 'none');
+    const suppressForSpatialDome = isSpatialActive && !props.isPreviewMode;
 
     return (
         <div ref={setPointerArea} className="relative w-full h-full overflow-hidden" style={{ opacity: props.visualizerOpacity ?? 1 }}>
@@ -131,7 +135,7 @@ const VisualizerBackdrop: React.FC<VisualizerBackdropProps> = ({ entry, props, t
                 audioPower={props.audioPower}
                 audioBands={props.audioBands}
                 sharedProps={entry.background ? { ...props, background: entry.background(props) } : props}
-                renderBackground={entry.background !== false && !surfaceShowing}
+                renderBackground={entry.background !== false && !surfaceShowing && !suppressForSpatialDome}
                 transition={transition}
                 waits={waits}
             />
