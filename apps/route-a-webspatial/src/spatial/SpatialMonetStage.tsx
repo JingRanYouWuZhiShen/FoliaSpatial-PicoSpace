@@ -16,6 +16,8 @@ import {
 } from '../components/visualizer/monet/monetSongHandoff';
 import { resolveMonetChromeVisibility } from '../components/visualizer/monet/tuning';
 import { getLineRenderEndTime } from '../utils/lyrics/renderHints';
+import { buildLineGraphemeTimeline, type GraphemeTiming } from '../utils/lyrics/graphemeTiming';
+import { MONET_SCROLL_SPRING, resolveMonetFillWidth, resolveMonetGlow } from '../components/visualizer/monet/monetLyricMotion';
 import {
     resolveLyricSubtitleTracks,
     resolveSubtitleContentMode,
@@ -575,7 +577,42 @@ interface SlotMotionState {
     scale: number;
     opacity: number;
     blurMix: number;
+    vy: number;
+    exitK: number;
 }
+
+const MOTION_TIMING_CACHE = new WeakMap<Line, { timings: GraphemeTiming[]; offsets: number[]; total: number }>();
+const getLineMotionTiming = (line: Line) => {
+    let c = MOTION_TIMING_CACHE.get(line);
+    if (c) return c;
+    const timings = buildLineGraphemeTimeline(line);
+    const offsets = new Array<number>(timings.length + 1);
+    offsets[0] = 0;
+    for (let i = 0; i < timings.length; i += 1) {
+        const ch = timings[i].char;
+        const cp = ch.codePointAt(0) ?? 0;
+        const w = cp >= 0x2e80 ? 1 : /\s/.test(ch) ? 0.3 : 0.55;
+        offsets[i + 1] = offsets[i] + w;
+    }
+    c = { timings, offsets, total: Math.max(0.001, offsets[timings.length]) };
+    MOTION_TIMING_CACHE.set(line, c);
+    return c;
+};
+
+// VR port of 2D MONET_SCROLL_SPRING: fixed substeps, frame-rate independent, dt clamped
+const SPRING_MAX_DT = 1 / 30;
+const SPRING_SUBSTEP = 1 / 120;
+const stepScrollSpring = (st: SlotMotionState, target: number, dtRaw: number) => {
+    let rem = Math.min(SPRING_MAX_DT, Math.max(0, dtRaw));
+    const { stiffness, damping, mass } = MONET_SCROLL_SPRING;
+    while (rem > 1e-6) {
+        const h = Math.min(SPRING_SUBSTEP, rem);
+        const a = (stiffness * (target - st.y) - damping * st.vy) / mass;
+        st.vy += a * h;
+        st.y += st.vy * h;
+        rem -= h;
+    }
+};
 
 const _dummyObj = new THREE.Object3D();
 const _activeCol = new THREE.Color();
@@ -905,6 +942,8 @@ export const SpatialMonetStage: React.FC<SpatialMonetStageProps> = ({
         scale: 1,
         opacity: 0,
         blurMix: 0,
+        vy: 0,
+        exitK: 1,
     })));
     const slotBoundLineRef = useRef<Array<Line | null>>(POOL_SLOTS.map(() => null));
     const chorusAuraRef = useRef<THREE.Mesh>(null);
@@ -1377,15 +1416,18 @@ export const SpatialMonetStage: React.FC<SpatialMonetStageProps> = ({
                 st.scale = targetScale * 0.97;
                 st.opacity = 0;
                 st.blurMix = 0.60;
+                st.vy = 0;
+                st.exitK = 1;
             }
 
             const alpha = 1 - Math.exp(-11.5 * dt);
-            st.y = THREE.MathUtils.lerp(st.y, item.targetY, alpha);
+            stepScrollSpring(st, item.targetY, dt);
             st.z = THREE.MathUtils.lerp(st.z, targetZ, alpha);
             st.scale = THREE.MathUtils.lerp(st.scale, targetScale, alpha);
             st.opacity = THREE.MathUtils.lerp(st.opacity, baseTargetOpacity, alpha);
             st.blurMix = THREE.MathUtils.lerp(st.blurMix, targetBlur, alpha);
 
+            st.exitK = 1;
             const wM = item.raster.widthM * st.scale;
             const hM = item.raster.heightM * st.scale;
             const alignAnchorX = mirrored
@@ -1401,30 +1443,26 @@ export const SpatialMonetStage: React.FC<SpatialMonetStageProps> = ({
             slotGroup.scale.set(wM, hM, 1);
 
             let sweep = 1.0;
+            let glowEnv = 0;
             if (item.isActive) {
                 const line = item.entry.line;
                 const endT = Math.max(line.startTime + 0.25, getLineRenderEndTime(line));
-                if (line.words && line.words.length > 0) {
-                    const totalChars = Math.max(1, line.words.reduce((acc, w) => acc + Math.max(1, w.text.length), 0));
-                    let coveredChars = 0;
-                    for (let wi = 0; wi < line.words.length; wi += 1) {
-                        const w = line.words[wi];
-                        const wLen = Math.max(1, w.text.length);
-                        if (nowSec >= w.endTime) {
-                            coveredChars += wLen;
-                        } else if (nowSec > w.startTime) {
-                            const p = (nowSec - w.startTime) / Math.max(0.05, w.endTime - w.startTime);
-                            coveredChars += wLen * Math.min(1, Math.max(0, p));
-                            break;
-                        } else {
-                            break;
-                        }
-                    }
-                    sweep = Math.min(1.05, Math.max(-0.02, coveredChars / totalChars));
+                const mt = getLineMotionTiming(line);
+                if (mt.timings.length > 0) {
+                    const lastT = mt.timings[mt.timings.length - 1];
+                    const fillEnd = Math.max(lastT.endTime, line.startTime + 0.05);
+                    const fw = resolveMonetFillWidth(nowSec, line.startTime, fillEnd, mt.offsets, mt.timings);
+                    sweep = Math.min(1.05, Math.max(0, fw / mt.total));
                 } else {
                     sweep = Math.min(1.05, Math.max(0, (nowSec - line.startTime) / (endT - line.startTime)));
                 }
-
+                let env = 0;
+                for (let wi = 0; wi < line.words.length; wi += 1) {
+                    const w = line.words[wi];
+                    const g = resolveMonetGlow(nowSec, w.startTime, w.endTime, endT);
+                    if (g > env) env = g;
+                }
+                glowEnv = env;
                 if (line.isChorus) {
                     hasActiveChorus = true;
                     activeChorusY = st.y;
@@ -1444,7 +1482,7 @@ export const SpatialMonetStage: React.FC<SpatialMonetStageProps> = ({
             u.uAlignRight.value = mirrored ? 1.0 : 0.0;
             u.uMainRowBottomV.value = item.raster.mainRowBottomV;
             // 自然克制的轻柔微光（平时 0.10，副歌 0.18），杜绝突兀边框感
-            u.uGlowStrength.value = item.entry.line.isChorus ? 0.18 : 0.10;
+            u.uGlowStrength.value = (item.entry.line.isChorus ? 0.18 : 0.10) * (item.isActive ? Math.max(0.15, glowEnv) : 1);
             u.uSlotCenterY.value = st.y;
             u.uSlotHeightM.value = hM;
         }
@@ -1456,6 +1494,10 @@ export const SpatialMonetStage: React.FC<SpatialMonetStageProps> = ({
             const mat = slotMaterials[s];
             if (!slotGroup || !mat) continue;
             st.opacity = THREE.MathUtils.damp(st.opacity, 0, 14, dt);
+            st.blurMix = THREE.MathUtils.damp(st.blurMix, 1, 14, dt);
+            const prevK = st.exitK;
+            st.exitK = THREE.MathUtils.damp(st.exitK, 0.98, 14, dt);
+            if (prevK > 0) slotGroup.scale.multiplyScalar(st.exitK / prevK);
             if (st.opacity <= 0.005) {
                 st.opacity = 0;
                 st.boundIndex = -999;
@@ -1463,6 +1505,7 @@ export const SpatialMonetStage: React.FC<SpatialMonetStageProps> = ({
                 slotGroup.visible = false;
             } else {
                 mat.uniforms.uOpacity.value = st.opacity;
+                mat.uniforms.uBlurMix.value = st.blurMix;
             }
         }
 

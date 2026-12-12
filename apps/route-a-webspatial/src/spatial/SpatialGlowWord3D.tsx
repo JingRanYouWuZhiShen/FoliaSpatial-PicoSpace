@@ -22,8 +22,21 @@ import {
 // - 舞台挂载时一次性预分配 MAX_POOL_SLOTS 组 <mesh> 与 ShaderMaterial，切句时零节点销毁重建、零 Shader 重编译；
 // - 单个 useFrame 循环统一更新所有可见词块的二阶弹簧缩放/位移、R/G/B 无重影真高斯柔焦与外发光及副歌圆环涟漪。
 
-export const MAX_GLOW_WORD_POOL_SLOTS = 42;
-const POOL_INDICES = Array.from({ length: MAX_GLOW_WORD_POOL_SLOTS }, (_, i) => i);
+export const MAX_GLOW_WORD_POOL_SLOTS = 72;
+const POOL_GROW_STEP = 16;
+const POOL_MIN_CAPACITY = 16;
+
+/** 超出池容量时把尾部词合并进最后一个槽位（文本不丢失）。 */
+export const mergeOverflowWords = (words: WordType[], cap: number = MAX_GLOW_WORD_POOL_SLOTS): WordType[] => {
+    if (cap < 1 || words.length <= cap) return words;
+    const head = words.slice(0, cap - 1);
+    const tail = words.slice(cap - 1);
+    return [...head, {
+        text: tail.map(w => w.text).join(' '),
+        startTime: tail[0].startTime,
+        endTime: tail[tail.length - 1].endTime,
+    }];
+};
 
 export interface SpatialGlowWordConfig {
     id: string;
@@ -223,29 +236,45 @@ export const SpatialGlowWordPool3D: React.FC<SpatialGlowWordPool3DProps> = ({
     chunkTransformsRef,
 }) => {
     const sharedPlaneGeom = useMemo(() => new THREE.PlaneGeometry(1, 1), []);
-    const materials = useMemo(() => POOL_INDICES.map(() => createSpatialTextMaterial()), []);
-    const rippleMaterials = useMemo(
-        () => POOL_INDICES.map(() => new THREE.MeshBasicMaterial({
+    // 惰性增长：容量只增不减（按需以 16 为步长扩容，上限 MAX_GLOW_WORD_POOL_SLOTS），材质只在首次需要该槽位时创建一次，之后跨句复用。
+    const capacityRef = useRef(POOL_MIN_CAPACITY);
+    const neededCapacity = Math.min(MAX_GLOW_WORD_POOL_SLOTS, Math.ceil(items.length / POOL_GROW_STEP) * POOL_GROW_STEP);
+    if (neededCapacity > capacityRef.current) capacityRef.current = neededCapacity;
+    const capacity = capacityRef.current;
+    const poolIndices = useMemo(() => Array.from({ length: capacity }, (_, i) => i), [capacity]);
+
+    const materialsRef = useRef<THREE.ShaderMaterial[]>([]);
+    const rippleMaterialsRef = useRef<THREE.MeshBasicMaterial[]>([]);
+    const rippleTextureRef = useRef(rippleTexture);
+    if (rippleTextureRef.current !== rippleTexture) {
+        rippleTextureRef.current = rippleTexture;
+        rippleMaterialsRef.current.forEach(m => { m.map = rippleTexture; m.needsUpdate = true; });
+    }
+    while (materialsRef.current.length < capacity) {
+        materialsRef.current.push(createSpatialTextMaterial());
+        rippleMaterialsRef.current.push(new THREE.MeshBasicMaterial({
             map: rippleTexture,
             transparent: true,
             opacity: 0,
             depthWrite: false,
             toneMapped: false,
-        })),
-        [rippleTexture],
-    );
+        }));
+    }
+    const materials = materialsRef.current;
+    const rippleMaterials = rippleMaterialsRef.current;
 
     useEffect(() => () => {
         sharedPlaneGeom.dispose();
-        materials.forEach(m => m.dispose());
-        rippleMaterials.forEach(m => m.dispose());
-    }, [sharedPlaneGeom, materials, rippleMaterials]);
+        materialsRef.current.forEach(m => m.dispose());
+        rippleMaterialsRef.current.forEach(m => m.dispose());
+    }, [sharedPlaneGeom]);
 
-    const outerGroupRefs = useRef<Array<THREE.Group | null>>(POOL_INDICES.map(() => null));
-    const innerGroupRefs = useRef<Array<THREE.Group | null>>(POOL_INDICES.map(() => null));
-    const wordMeshRefs = useRef<Array<THREE.Mesh | null>>(POOL_INDICES.map(() => null));
-    const rippleMeshRefs = useRef<Array<THREE.Mesh | null>>(POOL_INDICES.map(() => null));
-    const slotStatesRef = useRef<SlotAnimState[]>(POOL_INDICES.map(() => createEmptySlotAnim()));
+    const outerGroupRefs = useRef<Array<THREE.Group | null>>([]);
+    const innerGroupRefs = useRef<Array<THREE.Group | null>>([]);
+    const wordMeshRefs = useRef<Array<THREE.Mesh | null>>([]);
+    const rippleMeshRefs = useRef<Array<THREE.Mesh | null>>([]);
+    const slotStatesRef = useRef<SlotAnimState[]>([]);
+    while (slotStatesRef.current.length < capacity) slotStatesRef.current.push(createEmptySlotAnim());
 
     const baseColorObj = useMemo(() => new THREE.Color(baseColor || '#ffffff'), [baseColor]);
     const colorCache = useMemo(() => new Map<string, THREE.Color>(), []);
@@ -263,7 +292,7 @@ export const SpatialGlowWordPool3D: React.FC<SpatialGlowWordPool3DProps> = ({
     useFrame((_state, rawDelta) => {
         const dt = Math.min(Math.max(rawDelta, 1 / 240), 0.05);
         const now = currentTime.get();
-        const activeCount = renderProfile ? Math.min(items.length, MAX_GLOW_WORD_POOL_SLOTS) : 0;
+        const activeCount = renderProfile ? Math.min(items.length, capacityRef.current) : 0;
         const passedTargetOpacity = theme.animationIntensity === 'chaotic' ? 0.9 : 0.82;
         const lineAlpha = lineOpacityRef.current;
         const containerBlurPx = lineBlurPxRef?.current ?? 0;
@@ -272,7 +301,8 @@ export const SpatialGlowWordPool3D: React.FC<SpatialGlowWordPool3DProps> = ({
             ? 0
             : (theme.animationIntensity === 'chaotic' ? 24 : 13);
 
-        for (let i = 0; i < MAX_GLOW_WORD_POOL_SLOTS; i += 1) {
+        const slotTotal = capacityRef.current;
+        for (let i = 0; i < slotTotal; i += 1) {
             const outerGrp = outerGroupRefs.current[i];
             const innerGrp = innerGroupRefs.current[i];
             const wordMesh = wordMeshRefs.current[i];
@@ -593,7 +623,7 @@ export const SpatialGlowWordPool3D: React.FC<SpatialGlowWordPool3DProps> = ({
 
     return (
         <group>
-            {POOL_INDICES.map(slotIdx => (
+            {poolIndices.map(slotIdx => (
                 <group
                     key={`glow-word-pool-${slotIdx}`}
                     ref={el => { outerGroupRefs.current[slotIdx] = el; }}

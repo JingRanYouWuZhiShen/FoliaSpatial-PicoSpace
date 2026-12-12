@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+﻿import React, { useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import {
@@ -75,7 +75,9 @@ const Z_LIGHT_CURTAIN = -2.62;
 const Z_PROTRACTOR = -3.02;
 
 const MAX_GLYPH_POOL = 128;
-const GLYPH_POOL_INDICES = Array.from({ length: MAX_GLYPH_POOL }, (_, i) => i);
+const ECHO_POOL = 6;
+const ECHO_LIFE_SEC = 6;
+const GLYPH_POOL_INDICES = Array.from({ length: MAX_GLYPH_POOL + ECHO_POOL }, (_, i) => i);
 // 逐字四角星闪：固定池，无每帧分配
 const STAR_FLASH_POOL = 32;
 const STAR_FLASH_INDICES = Array.from({ length: STAR_FLASH_POOL }, (_, i) => i);
@@ -966,9 +968,10 @@ export const SpatialLumiereStage: React.FC<SpatialLumiereStageProps> = ({
         getLineEndTime: getLineRenderEndTime,
     });
 
+    const seamlessOn = tuning.seamlessTransitions ?? true;
     const program = useMemo(
-        () => compileLumiereProgram(lines, seed, {}, { duration, seamless: true }),
-        [lines, seed, duration],
+        () => compileLumiereProgram(lines, seed, {}, { duration, seamless: seamlessOn }),
+        [lines, seed, duration, seamlessOn],
     );
 
     const allShots = useMemo(() => {
@@ -1611,6 +1614,9 @@ export const SpatialLumiereStage: React.FC<SpatialLumiereStageProps> = ({
         volumetricUniforms.uShieldStrength.value = heroPrep ? 0.36 : 0.0;
 
         const decayGain = THREE.MathUtils.clamp(tuning.decay ?? 1.0, 0, 2.0);
+        const heroPassedDim = heroPrep && songSec > heroPrep.endTime
+            ? THREE.MathUtils.lerp(1, 0.75, THREE.MathUtils.clamp((songSec - heroPrep.endTime) / 2.5, 0, 1))
+            : 1;
 
         // 1) 中央当前句：整词/单字 Token 零重叠双行落位 + 整词内逐字母受光流淌
         if (heroPrep && heroLayout) {
@@ -1732,7 +1738,7 @@ export const SpatialLumiereStage: React.FC<SpatialLumiereStageProps> = ({
                     u.uUnlitAlpha.value = unlitFloor;
                     u.uLitProgress.value = sweep.litEdgeU;
                     u.uLitSoftness.value = Math.max(0.038, 0.42 / Math.max(2, tk.graphemeCount));
-                    u.uOpacity.value = 0.99 * (0.28 + 0.72 * gatherFadeIn);
+                    u.uOpacity.value = 0.99 * (0.28 + 0.72 * gatherFadeIn) * heroPassedDim;
                 } else {
                     if (tk.keywordColor) {
                         try {
@@ -1747,7 +1753,7 @@ export const SpatialLumiereStage: React.FC<SpatialLumiereStageProps> = ({
                         u.uGlowColor.value.copy(_glowTintCol);
                     }
                     u.uLitProgress.value = -1;
-                    u.uOpacity.value = THREE.MathUtils.lerp(unlitBaseAlpha, 0.99, litAmount) * (0.28 + 0.72 * gatherFadeIn);
+                    u.uOpacity.value = THREE.MathUtils.lerp(unlitBaseAlpha, 0.99, litAmount) * (0.28 + 0.72 * gatherFadeIn) * heroPassedDim;
                 }
 
                 u.uGlowCoreColor.value.set('#ffffff');

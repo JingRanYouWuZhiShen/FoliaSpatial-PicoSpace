@@ -9,6 +9,7 @@ import {
     resolveThemeTranslationFontStack,
 } from '../utils/fontStacks';
 import { buildLineGraphemeTimeline } from '../utils/lyrics/graphemeTiming';
+import { resolveWordColor } from '../components/visualizer/wordColoring';
 import {
     getLyricsBackgroundVocals,
     resolveHarmonyAlternateText,
@@ -56,7 +57,16 @@ interface HarmonySlotAnim {
     alpha: number;
     yOffsetM: number;
     litProgressU: number;
+    scale: number;
+    altAlpha: number;
+    altRiseM: number;
+    graphemeColors: THREE.Color[];
+    litColor: THREE.Color;
+    litColorReady: boolean;
 }
+
+const ENTER_SCALE = 0.97;
+const ALT_RISE_M = 0.008;
 
 const createBackdropTexture = (): THREE.CanvasTexture => {
     const w = 256;
@@ -69,9 +79,10 @@ const createBackdropTexture = (): THREE.CanvasTexture => {
     ctx.translate(w * 0.5, h * 0.5);
     ctx.scale(1, h / w);
     const g = ctx.createRadialGradient(0, 0, 0, 0, 0, w * 0.5);
-    g.addColorStop(0, 'rgba(6, 8, 14, 0.62)');
-    g.addColorStop(0.5, 'rgba(6, 8, 14, 0.34)');
-    g.addColorStop(1, 'rgba(6, 8, 14, 0)');
+    // White alpha mask; tinted at runtime via material.color (theme.backgroundColor).
+    g.addColorStop(0, 'rgba(255, 255, 255, 0.62)');
+    g.addColorStop(0.5, 'rgba(255, 255, 255, 0.34)');
+    g.addColorStop(1, 'rgba(255, 255, 255, 0)');
     ctx.fillStyle = g;
     ctx.beginPath();
     ctx.arc(0, 0, w * 0.5, 0, Math.PI * 2);
@@ -174,7 +185,19 @@ export const SpatialHarmonyOverlay3D: React.FC<SpatialHarmonyOverlay3DProps> = (
         alpha: 0,
         yOffsetM: 0.024,
         litProgressU: 0,
+        scale: ENTER_SCALE,
+        altAlpha: 0,
+        altRiseM: ALT_RISE_M,
+        graphemeColors: [],
+        litColor: new THREE.Color(),
+        litColorReady: false,
     })));
+
+    const backdropTintObj = useMemo(
+        () => new THREE.Color(resolvedTheme.backgroundColor || theme.backgroundColor || '#06080e'),
+        [resolvedTheme.backgroundColor, theme.backgroundColor],
+    );
+    const tmpColor = useMemo(() => new THREE.Color(), []);
 
     const litColorObj = useMemo(
         () => new THREE.Color(resolvedTheme.accentColor || resolvedTheme.primaryColor || '#f8fafc'),
@@ -254,12 +277,36 @@ export const SpatialHarmonyOverlay3D: React.FC<SpatialHarmonyOverlay3DProps> = (
                     });
                     st.alpha = Math.min(st.alpha, 0.15);
                     st.yOffsetM = 0.022;
+                    st.scale = Math.min(st.scale, ENTER_SCALE);
+                    st.altAlpha = 0;
+                    st.altRiseM = ALT_RISE_M;
+                    st.litColorReady = false;
+                    // Per-grapheme word colour (fill-forward over whitespace), built once per bind.
+                    const gt = st.graphemeTimings;
+                    const gcs = st.graphemeColors;
+                    gcs.length = 0;
+                    const words = activeEntry.vocal.words;
+                    for (let g = 0; g < gt.length; g += 1) {
+                        const wi = gt[g].wordIndex;
+                        const w = typeof wi === 'number' && words ? words[wi] : undefined;
+                        const c = new THREE.Color(litColorObj);
+                        if (w && w.text.trim()) {
+                            c.set(resolveWordColor(w.text, resolvedTheme.wordColors, resolvedTheme.accentColor, { cjkMatchMode: 'exact' }));
+                        } else if (g > 0) {
+                            c.copy(gcs[g - 1]);
+                        }
+                        gcs.push(c);
+                    }
                 }
+                st.scale = THREE.MathUtils.damp(st.scale, 1, 12.0, dt);
+                st.altAlpha = THREE.MathUtils.damp(st.altAlpha, 1, 10.0, dt);
+                st.altRiseM = THREE.MathUtils.damp(st.altRiseM, 0, 10.0, dt);
                 st.alpha = THREE.MathUtils.damp(st.alpha, 1, 14.0, dt);
                 st.yOffsetM = THREE.MathUtils.damp(st.yOffsetM, 0, 14.0, dt);
             } else {
                 st.alpha = Math.max(0, st.alpha - dt / 0.2);
                 st.yOffsetM = THREE.MathUtils.damp(st.yOffsetM, 0.022, 12.0, dt);
+                st.scale = THREE.MathUtils.damp(st.scale, ENTER_SCALE, 12.0, dt);
                 if (st.alpha <= 0.005) {
                     st.boundKey = '';
                     st.vocal = null;
@@ -274,8 +321,24 @@ export const SpatialHarmonyOverlay3D: React.FC<SpatialHarmonyOverlay3DProps> = (
             grp.visible = true;
             const baseY = TOP_SAFE_Y - i * ROW_STEP_Y + st.yOffsetM;
             grp.position.set(0, baseY, TOP_SAFE_Z);
+            grp.scale.setScalar(st.scale);
 
             st.litProgressU = resolveVocalLitProgressU(st.vocal, st.mainRaster, st.graphemeTimings, now);
+
+            // Word colour: damped toward the colour of the grapheme currently being sung.
+            let headIdx = -1;
+            for (let g = 0; g < st.graphemeTimings.length; g += 1) {
+                if (now >= st.graphemeTimings[g].startTime) headIdx = g; else break;
+            }
+            const targetColor = st.graphemeColors[Math.max(0, headIdx)] ?? litColorObj;
+            if (!st.litColorReady) {
+                st.litColor.copy(targetColor);
+                st.litColorReady = true;
+            } else {
+                st.litColor.lerp(targetColor, 1 - Math.exp(-8 * dt));
+            }
+            // Keep VR subtle: blend 70% word colour with theme accent.
+            tmpColor.copy(litColorObj).lerp(st.litColor, 0.7);
 
             const scaleM = STAGE_PX_TO_METER * 0.94;
             const mainW = st.mainRaster.paddedWidthPx * scaleM;
@@ -285,15 +348,15 @@ export const SpatialHarmonyOverlay3D: React.FC<SpatialHarmonyOverlay3DProps> = (
             const mu = mainMaterials[i].uniforms as SpatialTextMaterialUniforms;
             mu.uMap.value = st.mainRaster.texture;
             mu.uTexSize.value.set(st.mainRaster.paddedWidthPx, st.mainRaster.paddedHeightPx);
-            mu.uBodyColor.value.copy(litColorObj);
+            mu.uBodyColor.value.copy(tmpColor);
             mu.uUnlitBodyColor.value.copy(unlitColorObj);
             mu.uUnlitAlpha.value = 0.56;
             mu.uLitProgress.value = st.litProgressU;
             mu.uLitSoftness.value = Math.max(0.035, (mainPx * 1.15) / Math.max(64, st.mainRaster.paddedWidthPx));
             mu.uOpacity.value = st.alpha;
             mu.uBlurPx.value = (1 - st.alpha) * 2.2;
-            mu.uGlowColor.value.copy(litColorObj);
-            mu.uGlowCoreColor.value.copy(litColorObj);
+            mu.uGlowColor.value.copy(tmpColor);
+            mu.uGlowCoreColor.value.copy(tmpColor);
             mu.uGlowStrength.value = 0.42;
             mu.uGlowRadiusPx.value = 18;
 
@@ -303,7 +366,7 @@ export const SpatialHarmonyOverlay3D: React.FC<SpatialHarmonyOverlay3DProps> = (
             if (st.altRaster) {
                 const altW = st.altRaster.paddedWidthPx * scaleM;
                 const altH = st.altRaster.paddedHeightPx * scaleM;
-                const altY = -(st.mainRaster.textHeightPx * 0.5 + st.altRaster.textHeightPx * 0.5 + 4) * scaleM;
+                const altY = -(st.mainRaster.textHeightPx * 0.5 + st.altRaster.textHeightPx * 0.5 + 4) * scaleM + st.altRiseM;
                 altMesh.visible = true;
                 altMesh.position.set(0, altY, 0);
                 altMesh.scale.set(altW, altH, 1);
@@ -313,7 +376,7 @@ export const SpatialHarmonyOverlay3D: React.FC<SpatialHarmonyOverlay3DProps> = (
                 au.uTexSize.value.set(st.altRaster.paddedWidthPx, st.altRaster.paddedHeightPx);
                 au.uBodyColor.value.copy(unlitColorObj);
                 au.uLitProgress.value = -1;
-                au.uOpacity.value = st.alpha * 0.82;
+                au.uOpacity.value = st.alpha * st.altAlpha * 0.82;
                 au.uBlurPx.value = 0;
                 au.uGlowStrength.value = 0;
 
@@ -327,6 +390,7 @@ export const SpatialHarmonyOverlay3D: React.FC<SpatialHarmonyOverlay3DProps> = (
                 bgMesh.visible = true;
                 bgMesh.position.set(0, st.altRaster ? -0.016 : 0, -0.006);
                 bgMesh.scale.set(totalBoxW + 0.14, totalBoxH + 0.06, 1);
+                backdropMaterials[i].color.copy(backdropTintObj);
                 backdropMaterials[i].opacity = st.alpha * 0.82;
             } else {
                 bgMesh.visible = false;

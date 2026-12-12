@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { useTranslation } from 'react-i18next';
 import * as THREE from 'three';
@@ -59,9 +59,10 @@ const CADENZA_PX_TO_METER = STAGE_PX_TO_METER * 0.96;
 const MAX_SAFE_SPAN_X_PX = 1060;
 const MAX_SAFE_SPAN_Y_PX = 350;
 
-const MAX_WORDS_PER_DECK = 44;
-const MAX_RIPPLES_PER_DECK = 8;
-const WORD_SLOT_INDICES = Array.from({ length: MAX_WORDS_PER_DECK }, (_, i) => i);
+const MAX_WORDS_PER_DECK = 72;
+const MAX_RIPPLES_PER_DECK = 12;
+const WORD_POOL_GROW_STEP = 16;
+const WORD_POOL_MIN_CAPACITY = 24;
 const RIPPLE_SLOT_INDICES = Array.from({ length: MAX_RIPPLES_PER_DECK }, (_, i) => i);
 const DECK_INDICES = [0, 1] as const;
 const STATUS_ORDER = ['waiting', 'passed', 'active'] as const;
@@ -224,10 +225,10 @@ export const SpatialCadenzaStage: React.FC<SpatialCadenzaStageProps> = ({
     const sharedPlaneGeom = useMemo(() => new THREE.PlaneGeometry(1, 1), []);
 
     // A/B 双层对象池材质与引用
-    const deckMaterials = useMemo(
-        () => DECK_INDICES.map(() => WORD_SLOT_INDICES.map(() => createSpatialTextMaterial())),
-        [],
-    );
+    // 词槽惰性增长：容量只增不减（步长 16，上限 MAX_WORDS_PER_DECK），材质按槽位首次需要时只创建一次并跨句复用；空闲槽位 visible=false 无逐帧开销。
+    const deckMaterialsRef = useRef<THREE.ShaderMaterial[][]>([[], []]);
+    const deckMaterials = deckMaterialsRef.current;
+    const [wordCapacity, setWordCapacity] = useState(WORD_POOL_MIN_CAPACITY);
     const deckRippleMaterials = useMemo(
         () => DECK_INDICES.map(() => RIPPLE_SLOT_INDICES.map(() => new THREE.MeshBasicMaterial({
             map: rippleTexture,
@@ -242,17 +243,14 @@ export const SpatialCadenzaStage: React.FC<SpatialCadenzaStageProps> = ({
 
     useEffect(() => () => {
         sharedPlaneGeom.dispose();
-        deckMaterials.forEach(list => list.forEach(m => m.dispose()));
+        deckMaterialsRef.current.forEach(list => list.forEach(m => m.dispose()));
         deckRippleMaterials.forEach(list => list.forEach(m => m.dispose()));
         rasterCache.disposeAll();
         rippleTexture.dispose();
     }, [sharedPlaneGeom, deckMaterials, deckRippleMaterials, rasterCache, rippleTexture]);
 
     const deckGroupRefs = useRef<Array<THREE.Group | null>>([null, null]);
-    const wordMeshRefs = useRef<Array<Array<THREE.Mesh | null>>>([
-        new Array(MAX_WORDS_PER_DECK).fill(null),
-        new Array(MAX_WORDS_PER_DECK).fill(null),
-    ]);
+    const wordMeshRefs = useRef<Array<Array<THREE.Mesh | null>>>([[], []]);
     const rippleMeshRefs = useRef<Array<Array<THREE.Mesh | null>>>([
         new Array(MAX_RIPPLES_PER_DECK).fill(null),
         new Array(MAX_RIPPLES_PER_DECK).fill(null),
@@ -333,6 +331,16 @@ export const SpatialCadenzaStage: React.FC<SpatialCadenzaStageProps> = ({
         });
     }, [showText, activeLine, upcomingLine, getOrPrepareLine]);
 
+    // 按需扩容词槽（render 期同步增长，材质在此一次性补齐）
+    {
+        const needed = Math.min(MAX_WORDS_PER_DECK, Math.ceil((activePreparedState?.placements.length ?? 0) / WORD_POOL_GROW_STEP) * WORD_POOL_GROW_STEP);
+        if (needed > wordCapacity) setWordCapacity(needed);
+        for (const list of deckMaterials) {
+            while (list.length < wordCapacity) list.push(createSpatialTextMaterial());
+        }
+    }
+    const wordSlotIndices = useMemo(() => Array.from({ length: wordCapacity }, (_, i) => i), [wordCapacity]);
+
     // 后台空闲帧预热下一句词牌纹理
     useEffect(() => {
         if (!showText || !upcomingLine) return;
@@ -407,9 +415,14 @@ export const SpatialCadenzaStage: React.FC<SpatialCadenzaStageProps> = ({
 
         const padPx = Math.max(30, Math.ceil(activePreparedState.fontPx * 0.62));
         const items: CadenzaDeckItem[] = [];
-        const sliceCount = Math.min(MAX_WORDS_PER_DECK, activePreparedState.placements.length);
+        const allPlacements = activePreparedState.placements;
+        const sliceCount = Math.min(MAX_WORDS_PER_DECK, allPlacements.length);
         for (let i = 0; i < sliceCount; i += 1) {
-            const p = activePreparedState.placements[i];
+            let p = allPlacements[i];
+            if (i === sliceCount - 1 && allPlacements.length > sliceCount) {
+                // 超出容量：尾部词并入最后一个槽位，文本不丢失
+                p = { ...p, text: allPlacements.slice(i).map(x => x.text).join(' ') };
+            }
             const raster = rasterCache.getSingleLine({
                 text: p.text,
                 fontSpec: activePreparedState.font,
@@ -843,7 +856,7 @@ export const SpatialCadenzaStage: React.FC<SpatialCadenzaStageProps> = ({
             }
 
             // 隐藏剩余闲置槽位
-            for (let s = slotCursor; s < MAX_WORDS_PER_DECK; s += 1) {
+            for (let s = slotCursor; s < meshList.length; s += 1) {
                 const m = meshList[s];
                 if (m) m.visible = false;
             }
@@ -867,7 +880,7 @@ export const SpatialCadenzaStage: React.FC<SpatialCadenzaStageProps> = ({
                     position={[0, STAGE_FOCUS_Y_M, STAGE_Z]}
                     visible={false}
                 >
-                    {WORD_SLOT_INDICES.map(slotIdx => (
+                    {wordSlotIndices.map(slotIdx => (
                         <mesh
                             key={`cadenza-word-${deckIdx}-${slotIdx}`}
                             ref={el => { wordMeshRefs.current[deckIdx][slotIdx] = el; }}

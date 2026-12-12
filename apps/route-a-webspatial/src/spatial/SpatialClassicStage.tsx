@@ -31,6 +31,7 @@ import {
 } from './spatialLyricRaster';
 import {
     MAX_GLOW_WORD_POOL_SLOTS,
+  mergeOverflowWords,
     SpatialGlowWordPool3D,
     buildGlowWordDescriptor,
     type SpatialGlowWordConfig,
@@ -71,9 +72,9 @@ const resolveClassicTuning = (tuning?: ClassicTuning): ClassicTuning => ({
 });
 
 const resolveDisplayWords = (line: Line, useLegacyLayout?: boolean) => {
-    if (useLegacyLayout) return line.words;
+    if (useLegacyLayout) return mergeOverflowWords(line.words);
     const units = buildPostLyricLayoutUnits(line, { semantic: true, sticky: true });
-    return buildDisplayWordsFromLayoutUnits(units);
+    return mergeOverflowWords(buildDisplayWordsFromLayoutUnits(units));
 };
 
 interface PreparedClassicStageData {

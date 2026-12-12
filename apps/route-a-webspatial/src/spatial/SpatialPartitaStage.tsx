@@ -40,6 +40,7 @@ import {
 } from './spatialLyricRaster';
 import {
     MAX_GLOW_WORD_POOL_SLOTS,
+  mergeOverflowWords,
     SpatialGlowWordPool3D,
     buildGlowWordDescriptor,
     type SpatialChunkTransformState,
@@ -61,9 +62,40 @@ const VIRTUAL_WINDOW_W = 1200;
 const VIRTUAL_WINDOW_H = 820;
 const MAX_SAFE_COLUMN_H_PX = 436;
 const REM_PX = 16;
-const MAX_CHUNK_SLOTS = 10;
+const MAX_CHUNK_SLOTS = 14;
 const CHUNK_SLOT_INDICES = Array.from({ length: MAX_CHUNK_SLOTS }, (_, i) => i);
 
+
+/**
+ * 容量兜底：块数超过 MAX_CHUNK_SLOTS 时，把尾部块的词并入最后一个保留块；词数超过词池时合并尾词，文本不丢失。
+ */
+function capPartitaColumns<C extends { words: Array<{ chunkWords: WordType[]; displayWords: WordType[] }> }>(cols: C[]): C[] {
+    const totalChunks = cols.reduce((s, c) => s + c.words.length, 0);
+    if (totalChunks <= MAX_CHUNK_SLOTS && cols.reduce((s, c) => s + c.words.reduce((a, w) => a + w.displayWords.length, 0), 0) <= MAX_GLOW_WORD_POOL_SLOTS) {
+        return cols;
+    }
+    const flat = cols.flatMap(c => c.words);
+    const keptCount = Math.min(MAX_CHUNK_SLOTS, flat.length);
+    const merged = flat.slice(0, keptCount).map(w => ({ ...w }));
+    const last = merged[keptCount - 1];
+    for (const extra of flat.slice(keptCount)) {
+        last.chunkWords = [...last.chunkWords, ...extra.chunkWords];
+        last.displayWords = [...last.displayWords, ...extra.displayWords];
+    }
+    let wordBudget = MAX_GLOW_WORD_POOL_SLOTS;
+    merged.forEach((m, i) => {
+        const allowed = Math.max(1, wordBudget - (keptCount - 1 - i));
+        m.displayWords = mergeOverflowWords(m.displayWords, allowed);
+        wordBudget -= m.displayWords.length;
+    });
+    let cursor = 0;
+    return cols.map(c => {
+        const take = Math.max(0, Math.min(c.words.length, keptCount - cursor));
+        const words = merged.slice(cursor, cursor + take);
+        cursor += take;
+        return { ...c, words };
+    });
+}
 const clamp01 = (v: number): number => Math.min(1, Math.max(0, v));
 
 interface PreparedPartitaChunkMeta {
@@ -231,7 +263,7 @@ export const SpatialPartitaStage: React.FC<SpatialPartitaStageProps> = ({
         const fontWeight = resolveThemeFontWeight(theme, 700);
         const densityBase = sequentialLayout.totalGraphemes > 40 ? 0.8 : 1;
         // 2D VisualizerPartita 使用 flex-row-reverse 排列多列
-        const orderedCols = [...sequentialLayout.columns].reverse();
+        const orderedCols = capPartitaColumns([...sequentialLayout.columns].reverse());
 
         const buildForFit = (fitScale: number) => {
             const scale = densityBase * lyricsFontScale * fitScale;
