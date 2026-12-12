@@ -35,7 +35,7 @@
 import { DEFAULT_DIORAMA_TUNING, type DioramaTuning, type Line, type Theme } from '../../../types';
 
 /** Distance advanced along the path per lyric line. */
-export const DIORAMA_STEP_DISTANCE = 12.5;
+export const DIORAMA_STEP_DISTANCE = 9;
 /** Max heading yaw / pitch (radians) the path bends by. Bounded so the corridor winds scenically while
  * always keeping forward motion (cos(0.92) >= 0.60, never a switchback). */
 export const DIORAMA_MAX_YAW = 0.92;

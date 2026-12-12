@@ -70,6 +70,10 @@ const VR_POS_MAX_SPEED = 4; // 场景单位/s（×0.62 ≈ 2.5m/s 上限，防�
 const VR_YAW_SMOOTH_SEC = 0.4;
 const VR_YAW_MAX_RATE = (12 * Math.PI) / 180; // rad/s
 const VR_MIN_SEG_SEC = 0.2;
+// 到句驻留：每句开始后先在机位停留约 25% 句长（最多 3s），再飞向下一句，并比下一句 startTime 略早抵达。
+const VR_DWELL_FRACTION = 0.25;
+const VR_DWELL_MAX_SEC = 3;
+const VR_ARRIVE_EARLY_SEC = 0.25;
 const VR_PAN_LOOKAHEAD_SEC = 0.35;
 const VR_PAN_DEADZONE = 0.3; // 场景单位
 const VR_PAN_SMOOTH_SEC = 0.3;
@@ -479,39 +483,20 @@ export const SpatialDioramaStage: React.FC<SpatialDioramaStageProps> = ({
             const t1 = c1.t;
             tNext = Math.max(c2.t, t1 + VR_MIN_SEG_SEC);
             const h = tNext - t1;
-            const u = clamp01((now - t1) / h);
-            const u2 = u * u;
-            const u3 = u2 * u;
-            const h00 = 2 * u3 - 3 * u2 + 1;
-            const h10 = (u3 - 2 * u2 + u) * h;
-            const h01 = -2 * u3 + 3 * u2;
-            const h11 = (u3 - u2) * h;
-            // 端点切线（单位：场景单位/秒）：非均匀时间中心差分，缺邻居则退化为单边差分。
-            const tPrev = c0 ? Math.min(c0.t, t1 - VR_MIN_SEG_SEC) : t1 - h;
-            if (c0) composePose(c0.res, c0.kind, c0.place, 0, 0, 0, 1, _anc[0]);
-            const P0 = c0 ? _anc[0] : P1;
-            const dt01 = c0 ? Math.max(tNext - tPrev, VR_MIN_SEG_SEC) : h;
-            const tAfter = c3 ? Math.max(c3.t, tNext + VR_MIN_SEG_SEC) : tNext + h;
-            if (c3) composePose(c3.res, c3.kind, c3.place, 0, 0, 0, 1, _anc[3]);
-            const P3 = c3 ? _anc[3] : P2;
-            const dt12 = c3 ? Math.max(tAfter - t1, VR_MIN_SEG_SEC) : h;
-            const m1x = c0 ? (P2.x - P0.x) / dt01 : (P2.x - P1.x) / h;
-            const m1y = c0 ? (P2.y - P0.y) / dt01 : (P2.y - P1.y) / h;
-            const m1z = c0 ? (P2.z - P0.z) / dt01 : (P2.z - P1.z) / h;
-            const m2x = c3 ? (P3.x - P1.x) / dt12 : (P2.x - P1.x) / h;
-            const m2y = c3 ? (P3.y - P1.y) / dt12 : (P2.y - P1.y) / h;
-            const m2z = c3 ? (P3.z - P1.z) / dt12 : (P2.z - P1.z) / h;
-            poseX = h00 * P1.x + h10 * m1x + h01 * P2.x + h11 * m2x;
-            poseY = h00 * P1.y + h10 * m1y + h01 * P2.y + h11 * m2y;
-            poseZ = h00 * P1.z + h10 * m1z + h01 * P2.z + h11 * m2z;
-            // 偏航同样 Hermite（展开到连续角度）。
+            // 到句后驻留：该句开始后先在机位停留 dwell 秒（读歌词的时间），剩余时间内缓入缓出地飞向下一句，
+            // 并略早于下一句 startTime 抵达，保证每句都是“到了 → 看 → 再走”，不会刚到就离开。
+            const dwell = Math.min(VR_DWELL_MAX_SEC, h * VR_DWELL_FRACTION);
+            const arriveBy = tNext - Math.min(VR_ARRIVE_EARLY_SEC, h * 0.1);
+            const moveSpan = Math.max(arriveBy - (t1 + dwell), VR_MIN_SEG_SEC);
+            const mv = clamp01((now - (t1 + dwell)) / moveSpan);
+            const e = mv * mv * mv * (mv * (mv * 6 - 15) + 10);
+            poseX = P1.x + (P2.x - P1.x) * e;
+            poseY = P1.y + (P2.y - P1.y) * e;
+            poseZ = P1.z + (P2.z - P1.z) * e;
+            // 偏航同样缓入缓出（展开到连续角度）。
             const y1 = c1.yaw;
             const y2 = y1 + shortestAngleDelta(y1, c2.yaw);
-            const y0 = c0 ? y1 + shortestAngleDelta(y1, c0.yaw) : y1;
-            const y3 = c3 ? y2 + shortestAngleDelta(y2, c3.yaw) : y2;
-            const my1 = c0 ? (y2 - y0) / dt01 : (y2 - y1) / h;
-            const my2 = c3 ? (y3 - y1) / dt12 : (y2 - y1) / h;
-            targetYaw = h00 * y1 + h10 * my1 + h01 * y2 + h11 * my2;
+            targetYaw = y1 + (y2 - y1) * e;
         }
 
         // 叠加层：句内运镜（shot offset / 推近）相对锚点的增量，在下一句前 VR_LINE_LEAD_SEC 内淡出，
