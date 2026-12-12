@@ -66,7 +66,7 @@ const VR_MAX_LINE_WIDTH_UNITS = 6.4;
 const VR_LINE_SHRINK_FACTOR = 1.8;
 // 连续路径跟随：位置 smoothDamp（带速度）、偏航限速、横摇（读头）参数。
 const VR_POS_SMOOTH_SEC = 0.25;
-const VR_POS_MAX_SPEED = 8; // 场景单位/s（×0.62 ≈ 5m/s 上限）
+const VR_POS_MAX_SPEED = 4; // 场景单位/s（×0.62 ≈ 2.5m/s 上限，防晕动）
 const VR_YAW_SMOOTH_SEC = 0.4;
 const VR_YAW_MAX_RATE = (12 * Math.PI) / 180; // rad/s
 const VR_MIN_SEG_SEC = 0.2;
