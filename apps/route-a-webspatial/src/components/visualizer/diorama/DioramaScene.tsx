@@ -121,6 +121,9 @@ interface DioramaSceneProps {
     keywordColoringEnabled: boolean;
     /** WebXR MR passthrough disables opaque scene fog so lyrics float cleanly over the physical room. */
     disableSceneFog?: boolean;
+    /** VR comfort: hard cap on the active line's world width (scene units), so a long line never needs
+     *  head-turning to read. Undefined keeps the 2D behaviour. */
+    maxLineWidthUnits?: number;
 }
 
 const DioramaScene: React.FC<DioramaSceneProps> = ({
@@ -148,6 +151,7 @@ const DioramaScene: React.FC<DioramaSceneProps> = ({
     soulActiveEnabled,
     gradientIntensity,
     keywordColoringEnabled,
+    maxLineWidthUnits,
     disableSceneFog = false,
 }) => {
     const sceneGroupRef = useRef<THREE.Group>(null);
@@ -503,6 +507,9 @@ const DioramaScene: React.FC<DioramaSceneProps> = ({
             : frameState.camera;
         activeCamera.getWorldPosition(camPos);
         if (sceneGroupRef.current) {
+            // Sync world matrix with any parent rig move written earlier this frame (e.g. SpatialDioramaStage)
+            // so Near-Camera Fade never lags by 1 frame during fast approaches.
+            sceneGroupRef.current.updateWorldMatrix(true, false);
             sceneGroupRef.current.worldToLocal(camPos);
         }
 
@@ -550,6 +557,7 @@ const DioramaScene: React.FC<DioramaSceneProps> = ({
             aspect,
             lyricsFontScale,
             damped,
+            maxLineWidthUnits,
         });
 
         const unitsGroup = unitsGroupRef.current;
@@ -571,8 +579,11 @@ const DioramaScene: React.FC<DioramaSceneProps> = ({
             smoothedHopRef.current = 0;
         }
         if (unitsGroup && activeUnitsRaster && activeEntry && activeLine) {
-            const fit = resolveFrameFitScale(activeUnitsRaster.lineWidth, DIORAMA_HERO_DISTANCE, fov, aspect)
+            let fit = resolveFrameFitScale(activeUnitsRaster.lineWidth, DIORAMA_HERO_DISTANCE, fov, aspect)
                 * activeEntry.placement.scale * lyricsFontScale;
+            if (maxLineWidthUnits !== undefined && activeUnitsRaster.lineWidth * fit > maxLineWidthUnits) {
+                fit = Math.max(0.12, maxLineWidthUnits / activeUnitsRaster.lineWidth);
+            }
             unitsGroup.scale.setScalar(fit);
             // Publish the active line's world width so CameraRig sizes its word-following truck.
             activeLineWidthRef.current = activeUnitsRaster.lineWidth * fit;
@@ -687,6 +698,7 @@ const DioramaScene: React.FC<DioramaSceneProps> = ({
                     <mesh
                         key={index}
                         ref={el => { if (el) lineMeshRefs.current.set(index, el); else lineMeshRefs.current.delete(index); }}
+                        visible={false}
                         position={position}
                         quaternion={quaternion}
                         raycast={() => null}
@@ -697,7 +709,7 @@ const DioramaScene: React.FC<DioramaSceneProps> = ({
                             ref={el => { if (el) lineMatRefs.current.set(index, el); else lineMatRefs.current.delete(index); }}
                             map={raster.texture}
                             transparent
-                            opacity={initialOpacity}
+                            opacity={0}
                             depthWrite={false}
                             color={initialColor}
                         />

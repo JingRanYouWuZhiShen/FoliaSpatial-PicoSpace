@@ -566,6 +566,7 @@ export const SpatialGlowWordPool3D: React.FC<SpatialGlowWordPool3DProps> = ({
             u.uGlowCoreColor.value.copy(activeColObj);
             u.uGlowStrength.value = glowStrength;
             u.uGlowRadiusPx.value = glowOuterRadiusPx(revealMode);
+            u.uGlyphHeightPx.value = raster.textHeightPx;
             u.uCoreStrength.value = 0;
             u.uSweepCenterU.value = sweepCenterU;
             u.uSweepHalfWidthU.value = sweepHalfWidthU;

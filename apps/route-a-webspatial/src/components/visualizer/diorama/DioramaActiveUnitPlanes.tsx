@@ -1,6 +1,5 @@
 import React from 'react';
 import * as THREE from 'three';
-import { UNSUNG_UNIT_OPACITY } from './dioramaSceneConstants';
 import { type PlacedUnitRaster } from './dioramaSceneTypes';
 import { type DioramaUnitPlanes } from './dioramaSceneFrame';
 
@@ -64,6 +63,7 @@ export const DioramaActiveUnitPlanes: React.FC<DioramaActiveUnitPlanesProps> = (
                 </mesh>
                 <mesh
                     ref={el => { planes.baseMeshes[unitIndex] = el; }}
+                    visible={false}
                     position={[placed.centerX, 0, 0]}
                     raycast={() => null}
                     renderOrder={19}
@@ -73,7 +73,7 @@ export const DioramaActiveUnitPlanes: React.FC<DioramaActiveUnitPlanesProps> = (
                         ref={el => { planes.baseMats[unitIndex] = el; }}
                         map={placed.raster.baseTexture}
                         transparent
-                        opacity={UNSUNG_UNIT_OPACITY}
+                        opacity={0}
                         depthTest={false}
                         depthWrite={false}
                         color={primaryColor}

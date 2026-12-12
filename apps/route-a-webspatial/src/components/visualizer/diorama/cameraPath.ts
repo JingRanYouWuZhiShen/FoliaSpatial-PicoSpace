@@ -35,11 +35,11 @@
 import { DEFAULT_DIORAMA_TUNING, type DioramaTuning, type Line, type Theme } from '../../../types';
 
 /** Distance advanced along the path per lyric line. */
-export const DIORAMA_STEP_DISTANCE = 8;
-/** Max heading yaw / pitch (radians) the path bends by. Bounded so the corridor snakes smoothly and
- * always keeps moving forward (never a switchback), which keeps passed lines receding behind you. */
-export const DIORAMA_MAX_YAW = 0.5;
-export const DIORAMA_MAX_PITCH = 0.32;
+export const DIORAMA_STEP_DISTANCE = 12.5;
+/** Max heading yaw / pitch (radians) the path bends by. Bounded so the corridor winds scenically while
+ * always keeping forward motion (cos(0.92) >= 0.60, never a switchback). */
+export const DIORAMA_MAX_YAW = 0.92;
+export const DIORAMA_MAX_PITCH = 0.46;
 /** Distance the camera trails behind the read-head (its hero framing distance). Below the step distance
  * so a line is passed once its move completes rather than staying stacked in front. */
 export const DIORAMA_HERO_DISTANCE = 5.2;
@@ -55,7 +55,7 @@ export const DIORAMA_LIFT_AMP = 0.22;
 export const DIORAMA_DIST_AMP = 0.28;
 /** If the camera falls this far behind its pose (a seek jumps the read-head many lines), snap instead
  * of flying across the whole song to catch up. */
-export const DIORAMA_SNAP_DISTANCE = 24;
+export const DIORAMA_SNAP_DISTANCE = 34;
 /** Per-line lyric text transform bounds (see getDioramaTextPlacement): lateral/vertical offset off the
  * path centerline, in-plane roll, slight yaw, and the off-centre compositional look offset. */
 export const DIORAMA_TEXT_OFFSET_R = 1.8;
@@ -66,10 +66,10 @@ export const DIORAMA_TEXT_LOOK = 1.1;
 /** Shape lifecycle distances (world units from the camera): born out of the haze between FADE_IN_END ->
  * FADE_IN_START, and dissolved between DISSOLVE_START -> DISSOLVE_END as the camera closes in, so a
  * near pass never shows a mesh clipping through the lens. */
-export const DIORAMA_SHAPE_FADE_IN_START = 22;
-export const DIORAMA_SHAPE_FADE_IN_END = 30;
-export const DIORAMA_SHAPE_DISSOLVE_START = 3.8;
-export const DIORAMA_SHAPE_DISSOLVE_END = 2.0;
+export const DIORAMA_SHAPE_FADE_IN_START = 28;
+export const DIORAMA_SHAPE_FADE_IN_END = 42;
+export const DIORAMA_SHAPE_DISSOLVE_START = 5.8;
+export const DIORAMA_SHAPE_DISSOLVE_END = 3.4;
 /** Base spatial expansion multiplier for point-cloud geometric formations (~1.5x looser nebula scale). */
 export const DIORAMA_GEOMETRY_SPATIAL_SCALE = 1.5;
 
@@ -231,9 +231,15 @@ export const buildDioramaPath = (count: number, seed?: string | number): Diorama
     let pos: DioramaVec = { x: 0, y: 0, z: 0 };
     for (let i = 0; i <= n; i += 1) {
         positions.push({ ...pos });
-        const yaw =
-            DIORAMA_MAX_YAW * (Math.sin(i * 0.23 + base * 0.017) * 0.62 + Math.sin(i * 0.11 + base * 0.041 + 1.3) * 0.38);
-        const pitch = DIORAMA_MAX_PITCH * Math.sin(i * 0.17 + base * 0.029 + 0.7);
+        const yaw = DIORAMA_MAX_YAW * (
+            Math.sin(i * 0.42 + base * 0.017) * 0.52
+            + Math.sin(i * 0.19 + base * 0.041 + 1.3) * 0.32
+            + Math.sin(i * 0.71 + base * 0.073 + 2.6) * 0.16
+        );
+        const pitch = DIORAMA_MAX_PITCH * (
+            Math.sin(i * 0.34 + base * 0.029 + 0.7) * 0.68
+            + Math.sin(i * 0.16 + base * 0.053 + 2.1) * 0.32
+        );
         const cp = Math.cos(pitch);
         const dir: DioramaVec = { x: Math.sin(yaw) * cp, y: Math.sin(pitch), z: -Math.cos(yaw) * cp };
         pos = {
@@ -860,15 +866,31 @@ const enforceRailClearance = (specs: FormationSpec[]): void => {
     });
 };
 
+const FORMATION_TEMPLATE_COUNT = 20;
+
+// Each shot prefers a distinct subset of organic templates, while per-line seeding cycles & varies them
+// so consecutive lines never repeat rigid twin fenceposts.
+const SHOT_TEMPLATE_POOLS: Record<DioramaShotKind, readonly number[]> = {
+    orbit: [0, 5, 7, 18, 19],
+    pushIn: [1, 13, 16, 10, 4],
+    track: [2, 12, 14, 17, 1],
+    crane: [4, 8, 9, 12, 6],
+    swell: [9, 13, 15, 7, 19],
+    spiral: [5, 10, 17, 0, 18],
+    pendulum: [8, 4, 2, 11, 17],
+    flyby: [14, 2, 11, 1, 13],
+    pullBack: [15, 19, 7, 3, 16],
+    arc: [11, 0, 6, 17, 18],
+    float: [3, 6, 19, 15, 0],
+    glide: [12, 14, 10, 17, 3],
+    hold: [6, 7, 18, 3, 16],
+};
+
 /**
- * Grow a procedural geometric formation for a line, shaped to match its camera move so the geometry and
- * the shot perform together: a RING for an orbit to sweep around, GATE pillars for a push-in to fly
- * between, a COLONNADE for a track to streak past, an ARCH for a crane to rise under, a HELIX for a
- * spiral to coil past, a hanging CANOPY for a pendulum to swing beneath, a RAIL for a flyby to skim, a
- * TOTEM for a swell, a revealed CLUSTER for a pull-back, a sparse scatter for a hold. Each formation
- * sticks to one primitive family (architectural consistency), uses vertical stretch for pillars/rods,
- * runs overlap separation plus a text clearance belt, and keeps depth >= 0.25 (at/behind the text
- * plane, never between text and camera). Centered on the line's actual text placement offsets.
+ * Grow a procedural geometric formation for a line from 20 varied organic spatial templates (asymmetric
+ * canyons, diagonal cascades, floating archipelagos, spirals, hanging chandeliers, twin nebulae, vortex
+ * funnels, meteor streaks, celestial orreries, etc.) instead of rigid mirrored corridors. Applies seeded
+ * per-piece jitter, lateral chirality, overlap separation, and rail/text clearance belts.
  */
 export const buildFormation = (
     lineIndex: number,
@@ -881,127 +903,374 @@ export const buildFormation = (
     const salt = hashSeed(seed) + lineIndex * 97;
     const rnd = (k: number): number => seededUnit(salt + k);
     const dir = getShotDir(lineIndex, seed);
+    const flip = rnd(901) < 0.5 ? 1 : -1;
     const specs: FormationSpec[] = [];
     const safeVolumeScale = Math.min(1.6, Math.max(0.65, volumeScale)) * DIORAMA_GEOMETRY_SPATIAL_SCALE;
-    const add = (kind: DioramaShapePlacement['kind'], r: number, u: number, d: number, scale: number, stretchY = 1, colorSlot?: 0 | 1): void => {
-        specs.push({ kind, r, u, d, scale: scale * safeVolumeScale, stretchY, upright: stretchY > 1.2, colorSlot });
-    };
-    const addPair = (kind: DioramaShapePlacement['kind'], lateral: number, u: number, d: number, scale: number, stretchY = 1, colorSlot: 0 | 1 = 0): void => {
-        add(kind, -Math.abs(lateral), u, d, scale, stretchY, colorSlot);
-        add(kind, Math.abs(lateral), u, d, scale, stretchY, colorSlot);
+    const add = (
+        kind: DioramaShapePlacement['kind'],
+        r: number,
+        u: number,
+        d: number,
+        scale: number,
+        stretchY = 1,
+        colorSlot?: 0 | 1,
+    ): void => {
+        const idx = specs.length;
+        // Subtle organic jitter so even structured templates feel sculptural rather than grid-locked.
+        const jr = (rnd(510 + idx * 7) - 0.5) * 0.95;
+        const ju = (rnd(520 + idx * 7) - 0.5) * 0.72;
+        const jd = (rnd(530 + idx * 7) - 0.5) * 1.15;
+        const js = 0.86 + rnd(540 + idx * 7) * 0.30;
+        specs.push({
+            kind,
+            r: r * flip + jr,
+            u: u + ju,
+            d: Math.max(1.1, d + jd),
+            scale: scale * js * safeVolumeScale,
+            stretchY,
+            upright: stretchY > 1.2,
+            colorSlot,
+        });
     };
 
-    switch (shot) {
-        case 'orbit': {
-            // A sparse orbit of liquid beads with one ring accent; repeated rings read as nested glare.
+    // 70% choose from the shot's harmonic pool, 30% pull from the full 20-template catalogue for surprise.
+    const pool = SHOT_TEMPLATE_POOLS[shot] ?? SHOT_TEMPLATE_POOLS.hold;
+    const templateId = rnd(907) < 0.70
+        ? pool[Math.floor(rnd(911) * pool.length) % pool.length]
+        : Math.floor(rnd(919) * FORMATION_TEMPLATE_COUNT) % FORMATION_TEMPLATE_COUNT;
+
+    switch (templateId) {
+        case 0: {
+            // 1. Asymmetric broken orbital ring: uneven angles, varied heights, one eccentric torus accent.
             const count = 6;
-            const radius = 4.4 + rnd(1) * 0.6;
+            const baseR = 5.4 + rnd(1) * 1.2;
+            const startA = rnd(2) * Math.PI * 2;
             for (let j = 0; j < count; j += 1) {
-                const a = (j / count) * Math.PI * 2 + rnd(2) * 0.6;
-                add(j === 0 ? 'torus' : 'sphere', Math.cos(a) * radius, Math.sin(a) * radius, 0.6 + rnd(10 + j) * 1.4, 0.42 + rnd(20 + j) * 0.32);
+                const a = startA + (j / count) * Math.PI * 2 + (rnd(10 + j) - 0.5) * 0.48;
+                const rad = baseR + (rnd(20 + j) - 0.5) * 2.1;
+                add(
+                    j === 0 ? 'torus' : (j % 3 === 1 ? 'cone' : 'sphere'),
+                    Math.cos(a) * rad,
+                    Math.sin(a) * (rad * 0.62) + (rnd(30 + j) - 0.5) * 1.4,
+                    1.4 + rnd(40 + j) * 7.8,
+                    j === 0 ? 0.85 : 0.38 + rnd(50 + j) * 0.42,
+                    1,
+                    (j % 2) as 0 | 1,
+                );
             }
             break;
         }
-        case 'pushIn': {
-            // Two flanking gate pillars the push-in drives between, plus two taller far uprights.
-            const gate = 4.3 + rnd(1) * 0.5;
-            [-1, 1].forEach((side, idx) => {
-                add('box', side * gate, -0.6, 0.5 + rnd(idx) * 0.5, 0.55 + rnd(2 + idx) * 0.2, 2.8 + rnd(6 + idx) * 0.8);
-                add('box', side * (gate + 1.6), 0.6, 4.5 + rnd(3 + idx) * 2, 0.7 + rnd(4 + idx) * 0.3, 3.4);
-            });
-            break;
-        }
-        case 'track': {
-            // A colonnade receding down both sides that a lateral track streaks past - even rhythm.
-            for (let si = 0; si < 2; si += 1) {
-                const side = si === 0 ? -1 : 1;
-                for (let j = 0; j < 3; j += 1) {
-                    add('box', side * (4.2 + rnd(si * 5 + j) * 0.4), -0.4 + (rnd(si * 7 + j) - 0.5) * 0.6, 0.5 + j * 2.4, 0.5 + rnd(si * 3 + j) * 0.15, 2.6 + rnd(si + j) * 0.6);
-                }
+        case 1: {
+            // 2. Staggered canyon monoliths: alternating depths & unequal heights (never mirrored twins).
+            for (let j = 0; j < 5; j += 1) {
+                const side = j % 2 === 0 ? -1 : 1;
+                const lat = 5.2 + rnd(10 + j) * 3.2;
+                const elev = (side > 0 ? 0.9 : -1.1) + (rnd(20 + j) - 0.5) * 2.2;
+                add(
+                    j === 4 ? 'torus' : 'box',
+                    side * lat,
+                    elev,
+                    1.2 + j * 2.0 + rnd(30 + j) * 1.1,
+                    0.46 + rnd(40 + j) * 0.34,
+                    j === 4 ? 1 : 1.9 + rnd(50 + j) * 1.5,
+                    (j % 2) as 0 | 1,
+                );
             }
             break;
         }
-        case 'crane': {
-            // An overhead arch the crane rises under (kept above the text so it never covers it).
-            const count = 5;
-            const radius = 3.6 + rnd(1) * 0.5;
+        case 2: {
+            // 3. Diagonal cascade: sweeping ribbon from high-left-near down to low-right-far.
+            const count = 6;
             for (let j = 0; j < count; j += 1) {
-                const a = Math.PI * (0.15 + 0.7 * (j / (count - 1)));
-                add('box', Math.cos(a) * radius, Math.abs(Math.sin(a)) * radius + 1.2, 0.6 + rnd(30 + j) * 0.8, 0.45 + rnd(40 + j) * 0.25, 1.4);
+                const t = j / (count - 1);
+                const r = (-6.8 + t * 13.6) * dir;
+                const u = 3.6 - t * 6.2 + Math.sin(t * Math.PI) * 1.1;
+                const d = 1.4 + t * 8.6;
+                const kind: DioramaShapePlacement['kind'] = j === 2 ? 'torus' : (j % 2 === 0 ? 'sphere' : 'cone');
+                add(kind, r, u, d, 0.36 + (1 - Math.abs(t - 0.5)) * 0.44, kind === 'cone' ? 1.35 : 1, (j % 2) as 0 | 1);
             }
             break;
         }
-        case 'swell': {
-            // Mirrored rising totems keep the swell grand without massing every cloud on one side.
-            const lat = 4.2 + rnd(2) * 0.5;
-            for (let j = 0; j < 2; j += 1) {
-                addPair('box', lat, -1.5 + j * 2.1, 1 + j * 1.2, 0.48 - j * 0.06, 1.45, (j % 2) as 0 | 1);
-            }
-            addPair('sphere', lat, 2.65, 3.4, 0.5, 1, 0);
-            break;
-        }
-        case 'spiral': {
-            // A helix of beads coiling up behind the text, matching the corkscrew climb.
+        case 3: {
+            // 4. Floating archipelago: organic scattered islands across wide radius & depth.
             const count = 7;
-            const radius = 4.3;
+            for (let j = 0; j < count; j += 1) {
+                const side = rnd(10 + j) < 0.52 ? -1 : 1;
+                const r = side * (5.2 + rnd(20 + j) * 5.6);
+                const u = (rnd(30 + j) - 0.48) * 6.8;
+                const d = 1.4 + rnd(40 + j) * 9.2;
+                const roll = rnd(50 + j);
+                const kind: DioramaShapePlacement['kind'] = roll < 0.45 ? 'sphere' : roll < 0.72 ? 'cone' : roll < 0.88 ? 'box' : 'torus';
+                add(kind, r, u, d, 0.34 + Math.pow(rnd(60 + j), 1.4) * 0.85, kind === 'box' ? 1.5 : 1, (j % 2) as 0 | 1);
+            }
+            break;
+        }
+        case 4: {
+            // 5. Cathedral ribs: sweeping asymmetric overhead arches opening across depth.
+            const count = 5;
             for (let j = 0; j < count; j += 1) {
                 const frac = j / (count - 1);
-                const a = dir * frac * Math.PI * 2.2 + rnd(1) * 0.5;
-                add('sphere', Math.cos(a) * radius, -2.2 + frac * 5.2, 0.5 + frac * 2.2, 0.32 + rnd(20 + j) * 0.2);
+                const a = Math.PI * (0.12 + 0.76 * frac) + (rnd(10 + j) - 0.5) * 0.14;
+                const rad = 4.6 + frac * 2.2 + rnd(20 + j) * 0.8;
+                add(
+                    j % 2 === 0 ? 'box' : 'cone',
+                    Math.cos(a) * rad,
+                    Math.abs(Math.sin(a)) * (rad * 0.72) + 1.4,
+                    1.5 + frac * 6.8,
+                    0.44 + rnd(30 + j) * 0.28,
+                    1.6 + rnd(40 + j) * 0.9,
+                    (j % 2) as 0 | 1,
+                );
             }
+            add('sphere', -dir * (6.2 + rnd(5) * 1.4), -2.4, 5.2 + rnd(6) * 2.2, 0.78, 1, 1);
             break;
         }
-        case 'pendulum': {
-            // A hanging canopy of rods above the line the swing passes beneath.
-            for (let j = 0; j < 4; j += 1) {
-                add('box', -3.9 + j * 2.6 + (rnd(j) - 0.5) * 0.5, 3.0 + rnd(j * 2) * 1.2, 0.5 + rnd(j * 3) * 1.2, 0.3 + rnd(j * 4) * 0.12, 2.2 + rnd(j * 5) * 0.8);
-            }
-            break;
-        }
-        case 'flyby': {
-            // Mirrored rails preserve a clear flight channel and a regular cadence on both sides.
-            for (let j = 0; j < 3; j += 1) {
-                addPair('box', 4.25 + rnd(j) * 0.25, -0.45 + j * 0.45, 1 + j * 2.1, 0.42 + rnd(j * 3) * 0.1, 2.2, (j % 2) as 0 | 1);
-            }
-            break;
-        }
-        case 'pullBack': {
-            // A balanced deep reveal replaces the former one-sided pile and oversized hero blob.
-            addPair('sphere', 5.8 + rnd(9) * 0.5, 1.25, 6.8 + rnd(11), 1.25 + rnd(12) * 0.25, 1, 0);
-            for (let j = 0; j < 2; j += 1) {
-                addPair(j === 0 ? 'box' : 'cone', 4.4 + j * 1.15, -1.4 + j * 2.2, 2.2 + j * 2.1, 0.58 + rnd(j * 4) * 0.18, j === 0 ? 1.5 : 1, 1);
-            }
-            break;
-        }
-        case 'arc': {
-            // A shallow curved colonnade the wide arc sweeps past, spread across the far side.
-            const count = 5;
-            const radius = 5.2 + rnd(1) * 0.6;
+        case 5: {
+            // 6. Logarithmic spiral arm coiling around the corridor with depth drift.
+            const count = 7;
             for (let j = 0; j < count; j += 1) {
-                const a = (-0.5 + j / (count - 1)) * 1.5 * dir;
-                add(j === Math.floor(count / 2) ? 'torus' : 'sphere', Math.sin(a) * radius, 0.3 + Math.cos(a) * 0.7, 1.0 + rnd(20 + j) * 1.6, 0.45 + rnd(30 + j) * 0.32);
+                const frac = j / (count - 1);
+                const a = dir * frac * Math.PI * 2.5 + rnd(1) * 1.8;
+                const rad = 4.8 + frac * 3.8;
+                add(
+                    j === count - 1 ? 'torus' : 'sphere',
+                    Math.cos(a) * rad,
+                    -2.8 + frac * 5.8 + Math.sin(a) * 0.8,
+                    1.2 + frac * 8.4,
+                    0.32 + frac * 0.45,
+                    1,
+                    (j % 2) as 0 | 1,
+                );
             }
             break;
         }
-        case 'float': {
-            // Three mirrored orb rows feel weightless without random clumps around the lyric rail.
+        case 6: {
+            // 7. Poetic constellation dipper: sparse asymmetric nodes + one distant hero ring.
+            const nodes: ReadonlyArray<[number, number, number, number]> = [
+                [-6.4, 2.6, 2.2, 0.44],
+                [-5.6, -1.8, 4.6, 0.52],
+                [6.2, 3.2, 3.4, 0.40],
+                [7.8, -0.6, 6.4, 0.62],
+                [-8.2, 0.9, 8.8, 0.74],
+            ];
+            nodes.forEach(([r, u, d, sc], j) => {
+                add(j === 3 ? 'cone' : 'sphere', r * dir, u, d, sc, 1, (j % 2) as 0 | 1);
+            });
+            add('torus', dir * 6.8, 2.2, 9.6, 1.15, 1, 0);
+            break;
+        }
+        case 7: {
+            // 8. Tilted Saturn monument: one grand distant ring + asymmetric satellite moonlets.
+            const heroSide = dir;
+            add('torus', heroSide * (6.6 + rnd(1) * 1.4), 1.6 + rnd(2) * 1.6, 7.6 + rnd(3) * 2.4, 1.28 + rnd(4) * 0.3, 1, 0);
+            for (let j = 0; j < 4; j += 1) {
+                const opp = j < 2 ? -heroSide : heroSide;
+                add(
+                    j === 0 ? 'cone' : 'sphere',
+                    opp * (5.2 + rnd(10 + j) * 3.6),
+                    -2.4 + j * 1.55 + (rnd(20 + j) - 0.5) * 1.2,
+                    1.6 + j * 2.1,
+                    0.34 + rnd(30 + j) * 0.34,
+                    1,
+                    (j % 2) as 0 | 1,
+                );
+            }
+            break;
+        }
+        case 8: {
+            // 9. Hanging chandelier: multi-tier suspended rods & cones at staggered depths overhead.
+            const count = 6;
+            for (let j = 0; j < count; j += 1) {
+                const frac = j / (count - 1);
+                const r = -6.2 + frac * 12.4 + (rnd(10 + j) - 0.5) * 1.6;
+                const u = 3.1 + rnd(20 + j) * 2.0;
+                const d = 1.6 + rnd(30 + j) * 7.4;
+                add(j % 3 === 0 ? 'cone' : 'box', r, u, d, 0.34 + rnd(40 + j) * 0.22, 1.9 + rnd(50 + j) * 1.1, (j % 2) as 0 | 1);
+            }
+            break;
+        }
+        case 9: {
+            // 10. Rising spire field: crystal spires erupting asymmetrically from below + high counterweight orb.
+            for (let j = 0; j < 4; j += 1) {
+                const side = j < 3 ? dir : -dir;
+                add(
+                    j % 2 === 0 ? 'cone' : 'box',
+                    side * (5.4 + rnd(10 + j) * 3.2),
+                    -3.2 + rnd(20 + j) * 1.5,
+                    1.5 + j * 2.2,
+                    0.48 + rnd(30 + j) * 0.30,
+                    2.2 + rnd(40 + j) * 1.2,
+                    (j % 2) as 0 | 1,
+                );
+            }
+            add('sphere', -dir * (6.4 + rnd(7) * 1.8), 2.8 + rnd(8) * 1.2, 6.2 + rnd(9) * 2.4, 0.92, 1, 0);
+            add('torus', dir * (7.2 + rnd(15) * 1.2), 2.4, 9.2, 0.98, 1, 1);
+            break;
+        }
+        case 10: {
+            // 11. Double-helix corridor: two counter-phased bead strands weaving deeply along the step.
+            const pairs = 4;
+            for (let j = 0; j < pairs; j += 1) {
+                const frac = j / (pairs - 1);
+                const a = frac * Math.PI * 1.8 * dir + rnd(1) * 1.4;
+                const rad = 5.4 + frac * 2.0;
+                const d = 1.4 + frac * 8.2;
+                add('sphere', Math.cos(a) * rad, Math.sin(a) * 2.8, d, 0.38 + rnd(10 + j) * 0.22, 1, 0);
+                add(j === 2 ? 'cone' : 'sphere', Math.cos(a + Math.PI) * (rad + 0.8), Math.sin(a + Math.PI) * 2.8, d + 0.9, 0.36 + rnd(20 + j) * 0.22, 1, 1);
+            }
+            break;
+        }
+        case 11: {
+            // 12. Crescent bay: wide curved sweep hugging one flank + lone far counterweight ring.
+            const count = 5;
+            for (let j = 0; j < count; j += 1) {
+                const frac = j / (count - 1);
+                const a = (-0.65 + frac * 1.3) * Math.PI * 0.5;
+                const rad = 5.8 + Math.sin(frac * Math.PI) * 2.4;
+                add(
+                    j === 2 ? 'torus' : 'sphere',
+                    dir * (Math.cos(a) * rad + 1.2),
+                    Math.sin(a) * 3.6,
+                    1.6 + frac * 7.4,
+                    0.40 + Math.sin(frac * Math.PI) * 0.38,
+                    1,
+                    (j % 2) as 0 | 1,
+                );
+            }
+            add('box', -dir * (6.4 + rnd(3) * 1.8), -1.8 + rnd(4) * 3.4, 6.8 + rnd(5) * 2.2, 0.64, 2.1, 1);
+            break;
+        }
+        case 12: {
+            // 13. Terraced steps: ascending floating slabs stepping up and outward in depth.
+            for (let j = 0; j < 5; j += 1) {
+                const side = j % 3 === 0 ? -dir : dir;
+                add(
+                    j === 4 ? 'torus' : 'box',
+                    side * (5.2 + j * 0.95),
+                    -2.4 + j * 1.35,
+                    1.4 + j * 2.1,
+                    0.44 + j * 0.08,
+                    j === 4 ? 1 : 1.45 + rnd(10 + j) * 0.7,
+                    (j % 2) as 0 | 1,
+                );
+            }
+            break;
+        }
+        case 13: {
+            // 14. Vortex funnel: conical expansion opening outward along corridor depth.
+            const count = 6;
+            for (let j = 0; j < count; j += 1) {
+                const frac = j / (count - 1);
+                const a = j * 2.18 + rnd(1) * Math.PI * 2;
+                const rad = 5.3 + frac * 4.4;
+                const kind: DioramaShapePlacement['kind'] = j % 3 === 0 ? 'cone' : j % 3 === 1 ? 'sphere' : 'box';
+                add(kind, Math.cos(a) * rad, Math.sin(a) * (rad * 0.56), 1.4 + frac * 8.8, 0.36 + frac * 0.42, kind === 'box' ? 1.6 : 1, (j % 2) as 0 | 1);
+            }
+            break;
+        }
+        case 14: {
+            // 15. Meteor shower: slanted diagonal streaks grazing past at mixed elevations.
+            const count = 6;
+            for (let j = 0; j < count; j += 1) {
+                const side = j % 2 === 0 ? dir : -dir;
+                const frac = j / (count - 1);
+                add(
+                    j % 2 === 0 ? 'cone' : 'box',
+                    side * (5.4 + frac * 3.6 + rnd(10 + j) * 1.2),
+                    3.2 - frac * 5.4 + (rnd(20 + j) - 0.5) * 1.4,
+                    1.2 + frac * 8.6,
+                    0.34 + rnd(30 + j) * 0.24,
+                    2.0 + rnd(40 + j) * 1.1,
+                    (j % 2) as 0 | 1,
+                );
+            }
+            break;
+        }
+        case 15: {
+            // 16. Twin asymmetric nebula pockets: dense low cluster on one side, lofty sparse cluster far on the other.
             for (let j = 0; j < 3; j += 1) {
-                addPair('sphere', 4.1 + j * 0.85, -1.2 + j * 1.35, 1.2 + j * 1.55, 0.42 + rnd(j * 4) * 0.22, 1, (j % 2) as 0 | 1);
+                add(
+                    j === 0 ? 'cone' : 'sphere',
+                    -dir * (5.5 + j * 1.1),
+                    -2.6 + j * 0.9,
+                    1.8 + j * 1.6,
+                    0.46 + rnd(10 + j) * 0.30,
+                    1,
+                    0,
+                );
+            }
+            add('torus', dir * (6.8 + rnd(2) * 1.4), 2.4 + rnd(3) * 1.1, 7.0 + rnd(4) * 2.2, 1.12, 1, 1);
+            add('sphere', dir * (5.8 + rnd(5) * 1.6), 1.2, 5.2 + rnd(6) * 1.6, 0.54, 1, 0);
+            add('sphere', dir * (8.4 + rnd(7) * 1.4), 3.4, 9.2, 0.62, 1, 1);
+            break;
+        }
+        case 16: {
+            // 17. Portal ruins: one tall monolith, mid-air fragments, and a tilted high ring.
+            add('box', -dir * (5.8 + rnd(1) * 1.0), -0.4, 2.0 + rnd(2) * 1.4, 0.68, 3.2, 0);
+            add('torus', dir * (6.4 + rnd(3) * 1.4), 2.6 + rnd(4) * 1.0, 5.8 + rnd(5) * 2.0, 1.08, 1, 1);
+            for (let j = 0; j < 4; j += 1) {
+                const side = j % 2 === 0 ? dir : -dir;
+                add(
+                    j % 2 === 0 ? 'box' : 'cone',
+                    side * (5.4 + rnd(10 + j) * 3.8),
+                    -2.2 + rnd(20 + j) * 4.8,
+                    3.0 + j * 2.1,
+                    0.34 + rnd(30 + j) * 0.28,
+                    1.3 + rnd(40 + j) * 0.8,
+                    (j % 2) as 0 | 1,
+                );
             }
             break;
         }
-        case 'glide': {
-            // Mirrored ascending pylons frame the glide instead of forming a single crowded wall.
-            for (let j = 0; j < 3; j += 1) {
-                addPair('box', 4.25 + rnd(j) * 0.3, -1.5 + j * 1.7, 1 + j * 1.7, 0.46 + rnd(j * 2) * 0.12, 1.85, (j % 2) as 0 | 1);
+        case 17: {
+            // 18. Wave ribbon: sinusoidal 3D ribbon of mixed primitives weaving across depth.
+            const count = 7;
+            for (let j = 0; j < count; j += 1) {
+                const frac = j / (count - 1);
+                const side = Math.sin(frac * Math.PI * 1.6 + rnd(1) * 1.5) >= 0 ? 1 : -1;
+                const r = side * (5.4 + Math.abs(Math.sin(frac * Math.PI * 1.6)) * 3.2);
+                const u = Math.cos(frac * Math.PI * 2.0 + rnd(2) * 1.5) * 3.0;
+                const d = 1.4 + frac * 9.2;
+                const kind: DioramaShapePlacement['kind'] = j === 3 ? 'torus' : j % 2 === 0 ? 'sphere' : 'cone';
+                add(kind, r, u, d, 0.38 + rnd(30 + j) * 0.34, 1, (j % 2) as 0 | 1);
             }
             break;
         }
-        case 'hold':
+        case 18: {
+            // 19. Celestial orrery: large far tilted ring with orbiting moons at varied inclinations.
+            add('torus', dir * (6.0 + rnd(1) * 1.6), -1.8 + rnd(2) * 3.6, 8.4 + rnd(3) * 2.0, 1.32, 1, 0);
+            for (let j = 0; j < 5; j += 1) {
+                const a = j * 1.26 + rnd(4) * Math.PI;
+                const rad = 5.4 + (j % 3) * 1.4;
+                add(
+                    j === 1 ? 'cone' : 'sphere',
+                    Math.cos(a) * rad,
+                    Math.sin(a) * 3.2,
+                    1.6 + j * 1.7,
+                    0.32 + rnd(20 + j) * 0.30,
+                    1,
+                    (j % 2) as 0 | 1,
+                );
+            }
+            break;
+        }
+        case 19:
         default: {
-            // A calm pair of rings and a nearer pair of beads make a quiet, ordered frame.
-            addPair('torus', 5.6, 1.55, 7.2 + rnd(1), 1.05 + rnd(2) * 0.2, 1, 0);
-            addPair('sphere', 4.45, -1.1, 2.1 + rnd(4), 0.58 + rnd(5) * 0.16, 1, 1);
+            // 20. Deep-field scatter: dramatic scale contrast from tiny near beads to huge distant monuments.
+            add('sphere', -dir * (7.2 + rnd(1) * 2.2), 2.4 + rnd(2) * 1.6, 9.2 + rnd(3) * 1.8, 1.32, 1, 0);
+            add('torus', dir * (6.8 + rnd(4) * 2.0), -2.2 - rnd(5) * 1.2, 8.0 + rnd(6) * 2.0, 1.10, 1, 1);
+            for (let j = 0; j < 5; j += 1) {
+                const side = j % 2 === 0 ? dir : -dir;
+                add(
+                    j % 3 === 0 ? 'cone' : (j % 3 === 1 ? 'box' : 'sphere'),
+                    side * (5.2 + rnd(10 + j) * 4.4),
+                    (rnd(20 + j) - 0.5) * 6.2,
+                    1.5 + rnd(30 + j) * 6.4,
+                    0.30 + rnd(40 + j) * 0.28,
+                    j % 3 === 1 ? 1.7 : 1,
+                    (j % 2) as 0 | 1,
+                );
+            }
             break;
         }
     }
@@ -1018,9 +1287,9 @@ export const buildFormation = (
         scale: s.scale,
         stretchY: s.stretchY,
         upright: s.upright,
-        spinSpeed: 0.04 + rnd(j * 13 + 5) * 0.1,
+        spinSpeed: 0.03 + rnd(j * 13 + 5) * 0.09,
         colorSlot: s.colorSlot ?? (j % 2) as 0 | 1,
-        layer: s.d > 3.5 ? 'far' : 'near',
+        layer: s.d > 4.6 ? 'far' : 'near',
     }));
 };
 

@@ -38,6 +38,13 @@ import {
     type SpatialTextMaterialUniforms,
 } from './spatialLyricRaster';
 import { SpatialSubtitleOverlay3D } from './SpatialSubtitleOverlay3D';
+import {
+    LINE_ENTRY_PUSH_M,
+    LINE_EXIT_PUSH_M,
+    LINE_SOFT_EXIT_SEC,
+    equalPowerIn,
+    equalPowerOut,
+} from './useLineDeckTransition';
 
 // src/spatial/SpatialCadenzaStage.tsx
 // 「心象 (cadenza)」原生 3D 空间词云舞台：
@@ -117,6 +124,8 @@ interface CadenzaDeckRuntime {
     exitStartScale: number;
     exitStartBlur: number;
     exitTargetScale: number;
+    exitSoft: boolean;
+    entryElapsed: number;
 }
 
 const createEmptyDeckRuntime = (): CadenzaDeckRuntime => ({
@@ -137,6 +146,8 @@ const createEmptyDeckRuntime = (): CadenzaDeckRuntime => ({
     exitStartScale: 1,
     exitStartBlur: 0,
     exitTargetScale: 1.08,
+    exitSoft: false,
+    entryElapsed: 0,
 });
 
 const computeCloudFitScale = (prepared: PreparedState): number => {
@@ -364,13 +375,17 @@ export const SpatialCadenzaStage: React.FC<SpatialCadenzaStageProps> = ({
             const isFastExit = curDeck.lineTiming?.renderHints?.lineTransitionMode === 'fast';
             curDeck.mode = 'exiting';
             curDeck.exitElapsed = 0;
-            curDeck.exitDuration = isFastExit ? 0.16 : 0.30;
+            // 隐藏歌词时仅淡出 0.2s（无模糊增长、无后撤、无放大），与 2D 一致
+            curDeck.exitSoft = !showText;
+            curDeck.exitDuration = curDeck.exitSoft ? LINE_SOFT_EXIT_SEC : (isFastExit ? 0.16 : 0.30);
             curDeck.exitStartOpacity = curDeck.lastLineOpacity;
             curDeck.exitStartScale = curDeck.lastLineScale;
             curDeck.exitStartBlur = curDeck.lastLineBlur;
-            curDeck.exitTargetScale = isFastExit
-                ? Math.max(curDeck.lastLineScale * 1.03, 1.03)
-                : Math.max(curDeck.lastLineScale * 1.08, 1.08);
+            curDeck.exitTargetScale = curDeck.exitSoft
+                ? curDeck.lastLineScale
+                : (isFastExit
+                    ? Math.max(curDeck.lastLineScale * 1.03, 1.03)
+                    : Math.max(curDeck.lastLineScale * 1.08, 1.08));
 
             targetIdx = (1 - curIdx) as 0 | 1;
             activeDeckIdxRef.current = targetIdx;
@@ -418,6 +433,8 @@ export const SpatialCadenzaStage: React.FC<SpatialCadenzaStageProps> = ({
         nextDeck.fitScale = computeCloudFitScale(activePreparedState);
         nextDeck.items = items;
         nextDeck.lastLineOpacity = 0;
+        nextDeck.entryElapsed = 0;
+        nextDeck.exitSoft = false;
         nextDeck.lastLineScale = 0.92;
         nextDeck.lastLineBlur = 8.5;
     }, [showText, activeLine, activePreparedState, preparedStateContextKey, rasterCache, theme.accentColor]);
@@ -489,7 +506,7 @@ export const SpatialCadenzaStage: React.FC<SpatialCadenzaStageProps> = ({
                 deck.placementsState.clear();
             }
 
-            if (!showText || deck.mode === 'idle' || !deck.line || !deck.prepared || !deck.lineTiming || deck.items.length === 0) {
+            if ((!showText && deck.mode !== 'exiting') || deck.mode === 'idle' || !deck.line || !deck.prepared || !deck.lineTiming || deck.items.length === 0) {
                 deckGroup.visible = false;
                 for (let r = 0; r < MAX_RIPPLES_PER_DECK; r += 1) {
                     const rm = rippleMeshes[r];
@@ -505,13 +522,20 @@ export const SpatialCadenzaStage: React.FC<SpatialCadenzaStageProps> = ({
 
             if (deck.mode === 'exiting') {
                 deck.exitElapsed += dt;
-                const p = easeOutCubic(clamp(deck.exitElapsed / Math.max(0.08, deck.exitDuration), 0, 1));
-                lineOpacity = deck.exitStartOpacity * (1 - p);
+                const linearP = clamp(deck.exitElapsed / Math.max(0.08, deck.exitDuration), 0, 1);
+                const p = easeOutCubic(linearP);
+                // 等功率退场：cos(p·π/2)
+                lineOpacity = deck.exitStartOpacity * equalPowerOut(linearP);
                 lineScale = mix(deck.exitStartScale, deck.exitTargetScale, p);
-                lineBlur = Math.max(deck.exitStartBlur, mix(0, 8.5, p));
-                deckZOffsetM = -0.11 * p;
+                if (deck.exitSoft) {
+                    lineBlur = deck.exitStartBlur;
+                    deckZOffsetM = 0;
+                } else {
+                    lineBlur = Math.max(deck.exitStartBlur, mix(0, 8.5, p));
+                    deckZOffsetM = LINE_EXIT_PUSH_M * p;
+                }
 
-                if (p >= 0.995 || lineOpacity <= 0.005) {
+                if (linearP >= 0.995 || lineOpacity <= 0.005) {
                     deck.mode = 'idle';
                     deck.items = [];
                     deck.placementsState.clear();
@@ -527,6 +551,14 @@ export const SpatialCadenzaStage: React.FC<SpatialCadenzaStageProps> = ({
                 lineOpacity = env.opacity;
                 lineScale = env.scale;
                 lineBlur = env.blur;
+                // 进场：包络前段线性 → 等功率 sin；并带 +5cm 前推回落
+                deck.entryElapsed += dt;
+                const enterDur = Math.max(0.1, deck.lineTiming.transitionTiming.enterDuration);
+                if (deck.entryElapsed < enterDur + 0.12 && deck.lineTiming.renderHints?.lineTransitionMode !== 'none') {
+                    lineOpacity = equalPowerIn(lineOpacity);
+                    const ep = clamp(deck.entryElapsed / enterDur, 0, 1);
+                    deckZOffsetM = LINE_ENTRY_PUSH_M * (1 - easeOutCubic(ep));
+                }
                 deck.lastLineOpacity = lineOpacity;
                 deck.lastLineScale = lineScale;
                 deck.lastLineBlur = lineBlur;

@@ -97,7 +97,8 @@ export const shouldResetDioramaUnitState = (
 export const resolveTextLife = (distanceToCamera: number): number => {
     const farT = clamp01((TEXT_FADE_IN_END - distanceToCamera) / (TEXT_FADE_IN_END - TEXT_FADE_IN_START));
     const nearT = clamp01((distanceToCamera - TEXT_DISSOLVE_END) / (TEXT_DISSOLVE_START - TEXT_DISSOLVE_END));
-    return (farT * farT * (3 - 2 * farT)) * (nearT * nearT * (3 - 2 * nearT));
+    const nearSmooth = nearT * nearT * (3 - 2 * nearT);
+    return (farT * farT * (3 - 2 * farT)) * nearSmooth * nearSmooth;
 };
 
 /**
@@ -107,7 +108,8 @@ export const resolveTextLife = (distanceToCamera: number): number => {
 export const resolveGlowLife = (distanceToCamera: number): number => {
     const farT = clamp01((TEXT_FADE_IN_END - distanceToCamera) / (TEXT_FADE_IN_END - TEXT_FADE_IN_START));
     const nearT = clamp01((distanceToCamera - GLOW_DISSOLVE_END) / (GLOW_DISSOLVE_START - GLOW_DISSOLVE_END));
-    return (farT * farT * (3 - 2 * farT)) * (nearT * nearT * (3 - 2 * nearT));
+    const nearSmooth = nearT * nearT * (3 - 2 * nearT);
+    return (farT * farT * (3 - 2 * farT)) * nearSmooth * nearSmooth;
 };
 
 const _invRectQuat = new THREE.Quaternion();
@@ -127,10 +129,13 @@ export const distanceToOrientedRect3D = (
 ): number => {
     _invRectQuat.copy(quaternion).conjugate();
     _rectLocalPt.subVectors(point, center).applyQuaternion(_invRectQuat);
+    // Signed front-plane guard: once the camera reaches or passes the text plane (z <= 0.15),
+    // treat distance as 0 so wide outer glyphs melt away cleanly instead of lingering in peripheral vision.
+    const dz = _rectLocalPt.z;
+    if (dz <= 0.15) return 0;
     const dx = Math.max(0, Math.abs(_rectLocalPt.x) - Math.max(0, halfWidth));
     const dy = Math.max(0, Math.abs(_rectLocalPt.y) - Math.max(0, halfHeight));
-    const dz = _rectLocalPt.z;
-    return Math.hypot(dx, dy, dz);
+    return Math.min(Math.hypot(dx, dy, dz), dz * 1.15);
 };
 
 // Uniform scale that shrinks a rendered line so it occupies at most TARGET_FRAME_WIDTH_FRACTION of

@@ -78,7 +78,7 @@ import {
 import { usePlayerPanelModel } from './components/app/player-panel/usePlayerPanelModel';
 import { createQueueMutations } from './components/app/player-panel/createQueueMutations';
 import { Album, Artist, LyricData, Theme, PlayerState, SongResult, ReplayGainMode, StatusMessage, PlaybackContext, StageLoopMode, UnifiedSong } from './types';
-import type { LocalSong } from './types';
+import type { LocalSong, VisualizerMode } from './types';
 import { getLocalSongArrayBuffer } from './services/localMusicService';
 import { registerLocalTrackFileReader } from './services/analysis/trackAudio';
 import type { MediaId } from './types/onlineMusic';
@@ -1559,6 +1559,23 @@ export default function App() {
     const usesCustomWindowChrome = isElectronWindow && !wallpaperMode;
     const spatialXrMode = usePicoSpatialStore(state => state.xrMode);
     const isSpatialActive = spatialXrMode !== 'none';
+    // VR 期间 2D 与 VR 互斥：非原生 3D 样式依赖隐藏的 2D 画面做投屏，进入 VR 时自动回退到 classic，
+    // 退出 VR 后恢复原样式，这样 VR 期间不需要再挂载任何 2D 场景。
+    const spatialFallbackRestoreModeRef = useRef<VisualizerMode | null>(null);
+    useEffect(() => {
+        if (isSpatialActive) {
+            if (!isNativeSpatial3DMode(visualizerMode)) {
+                if (spatialFallbackRestoreModeRef.current === null) {
+                    spatialFallbackRestoreModeRef.current = visualizerMode;
+                }
+                handleSetVisualizerMode('classic');
+            }
+        } else if (spatialFallbackRestoreModeRef.current !== null) {
+            const restore = spatialFallbackRestoreModeRef.current;
+            spatialFallbackRestoreModeRef.current = null;
+            handleSetVisualizerMode(restore);
+        }
+    }, [isSpatialActive, visualizerMode, handleSetVisualizerMode]);
     const isPlayerPageTransparent = transparentPlayerBackground || enablePlayerPageNativeBlur;
     const shouldUseTransparentAppBackground = isPlayerPageTransparent;
     const appStyle = useMemo(() => buildAppStyle({
@@ -2763,7 +2780,9 @@ export default function App() {
         >
 
             {/* 首页层、Lattice 与两面墙共用的右下角工具按钮（WallToolsDock：交接时按钮节点不重建）。 */}
-            <div className={isSpatialActive ? 'opacity-0 pointer-events-none' : undefined}>
+            {/* VR 期间整体卸载首页与 Lattice 墙（2D/VR 互斥，避免隐形渲染的开销）。 */}
+            {!isSpatialActive && (
+            <div>
             <WallToolsDockHost host={wallToolsHost}>
             {/* Home Mount Point */}
             <div
@@ -2863,6 +2882,7 @@ export default function App() {
             </AnimatePresence>
             </WallToolsDockHost>
             </div>
+            )}
 
             {/* Folium `playback.surface`: a source's own picture under the player page, kept for the window's life. */}
             <SurfacePlaybackHost visible={currentView === 'player' && !isSpatialActive} />
@@ -2883,7 +2903,7 @@ export default function App() {
                 onClick={handleContainerClick}
             >
                 <PlayerBottomBarLayoutContext.Provider value={currentView === 'player'}>
-                    {shouldMountVisualizer && !(isSpatialActive && isNativeSpatial3DMode(visualizerRendererModel.mode)) && (
+                    {shouldMountVisualizer && !isSpatialActive && (
                         <SceneHost {...visualizerRendererModel} songThemePair={songThemePair} animateStyleSwitch />
                     )}
                 </PlayerBottomBarLayoutContext.Provider>

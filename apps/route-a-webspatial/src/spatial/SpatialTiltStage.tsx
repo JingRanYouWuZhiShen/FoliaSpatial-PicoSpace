@@ -25,6 +25,13 @@ import {
     type SpatialTextMaterialUniforms,
 } from './spatialLyricRaster';
 import { SpatialSubtitleOverlay3D } from './SpatialSubtitleOverlay3D';
+import {
+    LINE_ENTRY_PUSH_M,
+    LINE_EXIT_PUSH_M,
+    LINE_SOFT_EXIT_SEC,
+    equalPowerOut,
+    resolveLineHandoffTime,
+} from './useLineDeckTransition';
 
 // src/spatial/SpatialTiltStage.tsx
 // 「倾诉 (tilt)」原味 3D 舞台（A/B 双层字牌对象池 + 0.45s 向上漂浮消散离场 + 逐字入场柔焦与脉冲柔光 + 空闲帧预热）：
@@ -405,6 +412,8 @@ interface TiltDeckRuntime {
     data: PreparedTiltLineData | null;
     revealTimes: Array<number | null>;
     exitAge: number;
+    exitDur: number;
+    exitSoft: boolean;
     hasVisibleChars: boolean;
 }
 
@@ -413,6 +422,8 @@ const createEmptyTiltDeck = (): TiltDeckRuntime => ({
     data: null,
     revealTimes: [],
     exitAge: 0,
+    exitDur: EXIT_DURATION_SEC,
+    exitSoft: false,
     hasVisibleChars: false,
 });
 
@@ -681,6 +692,17 @@ export const SpatialTiltStage: React.FC<SpatialTiltStageProps> = ({
     const waitingMeshRef = useRef<THREE.Mesh>(null);
     const whiteColorObj = useMemo(() => new THREE.Color('#ffffff'), []);
 
+    // 提前接力：下一句已知且衔接时，当前句在行末前 0.12s 起退场
+    const handoffNextLine = nextLines[0];
+    const handoffAt = useMemo(
+        () => (activeLine ? resolveLineHandoffTime(activeLine, handoffNextLine, getLineRenderEndTime(activeLine)) : Number.POSITIVE_INFINITY),
+        [activeLine, handoffNextLine],
+    );
+    const handoffKeyRef = useRef('');
+    const handoffAtRef = useRef(Number.POSITIVE_INFINITY);
+    handoffKeyRef.current = preparedLine?.lineKey ?? '';
+    handoffAtRef.current = handoffAt;
+
     // 同步新歌词行至活跃层，并将正在显示的上一句转入 0.45s 向上漂浮消散离场层
     useEffect(() => {
         const decks = decksRef.current;
@@ -691,16 +713,26 @@ export const SpatialTiltStage: React.FC<SpatialTiltStageProps> = ({
         const curKey = curDeck.mode === 'active' ? (curDeck.data?.lineKey ?? '') : '';
 
         if (nextKey === curKey) return;
+        // 该句已在（自然/提前）退场中，不再重写回另一层
+        if (curDeck.mode === 'exiting' && nextKey !== '' && curDeck.data?.lineKey === nextKey) return;
 
         let writeIdx: 0 | 1 = curIdx;
         if (curDeck.mode === 'active' && curDeck.data && curDeck.hasVisibleChars) {
             curDeck.mode = 'exiting';
             curDeck.exitAge = 0;
+            curDeck.exitSoft = !showText;
+            curDeck.exitDur = curDeck.exitSoft ? LINE_SOFT_EXIT_SEC : EXIT_DURATION_SEC;
+            writeIdx = (1 - curIdx) as 0 | 1;
+            activeDeckIdxRef.current = writeIdx;
+        } else if (curDeck.mode === 'exiting') {
+            // 当前层正在退场（行末已到或提前接力），新句写入另一层，保留其淡出
             writeIdx = (1 - curIdx) as 0 | 1;
             activeDeckIdxRef.current = writeIdx;
         }
 
         const nextDeck = decks[writeIdx];
+        nextDeck.exitSoft = false;
+        nextDeck.exitDur = EXIT_DURATION_SEC;
         if (targetData) {
             nextDeck.mode = 'active';
             nextDeck.data = targetData;
@@ -746,12 +778,25 @@ export const SpatialTiltStage: React.FC<SpatialTiltStageProps> = ({
                 if (deck.hasVisibleChars) {
                     deck.mode = 'exiting';
                     deck.exitAge = 0;
+                    deck.exitSoft = false;
+                    deck.exitDur = EXIT_DURATION_SEC;
                 } else {
                     deck.mode = 'idle';
                 }
+            } else if (
+                deck.mode === 'active' && deck.data && deck.hasVisibleChars && !isSeekJump && !paused && showText
+                && deckIdx === activeDeckIdxRef.current
+                && deck.data.lineKey === handoffKeyRef.current
+                && now >= handoffAtRef.current
+            ) {
+                // 提前 0.12s 起退场与下一句接力
+                deck.mode = 'exiting';
+                deck.exitAge = 0;
+                deck.exitSoft = false;
+                deck.exitDur = EXIT_DURATION_SEC;
             }
 
-            if (!showText || deck.mode === 'idle' || !deck.data || deck.data.flatChars.length === 0) {
+            if ((!showText && deck.mode !== 'exiting') || deck.mode === 'idle' || !deck.data || deck.data.flatChars.length === 0) {
                 for (let i = 0; i < MAX_TILT_CHAR_SLOTS; i += 1) {
                     const m = meshList[i];
                     if (m) m.visible = false;
@@ -761,10 +806,13 @@ export const SpatialTiltStage: React.FC<SpatialTiltStageProps> = ({
 
             const { segments, flatChars, lineStartTime } = deck.data;
             let exitProgress = 0;
+            let exitOpacityMul = 1;
             if (deck.mode === 'exiting') {
                 deck.exitAge += dt;
-                exitProgress = easeCubicOut(deck.exitAge / EXIT_DURATION_SEC);
-                if (deck.exitAge >= EXIT_DURATION_SEC || exitProgress >= 0.996) {
+                const exitLinear = Math.min(1, deck.exitAge / deck.exitDur);
+                exitProgress = easeCubicOut(deck.exitAge / deck.exitDur);
+                exitOpacityMul = equalPowerOut(exitLinear);
+                if (deck.exitAge >= deck.exitDur || exitProgress >= 0.996) {
                     deck.mode = 'idle';
                     deck.data = null;
                     deck.hasVisibleChars = false;
@@ -790,6 +838,8 @@ export const SpatialTiltStage: React.FC<SpatialTiltStageProps> = ({
 
             let deckVisibleCount = 0;
             const charCount = flatChars.length;
+            // 隐藏歌词的退场仅淡出：不上浮 / 微缩 / 模糊 / 后撤
+            const motionExit = deck.exitSoft ? 0 : exitProgress;
 
             for (let i = 0; i < MAX_TILT_CHAR_SLOTS; i += 1) {
                 const mesh = meshList[i];
@@ -820,7 +870,7 @@ export const SpatialTiltStage: React.FC<SpatialTiltStageProps> = ({
                 }
 
                 const charReveal = charElapsed <= 0 ? 0 : easeCubicOut(charElapsed / 0.5);
-                const charOpacity = segEase * charReveal * (1 - exitProgress);
+                const charOpacity = segEase * charReveal * exitOpacityMul;
                 if (charOpacity <= 0.004) {
                     mesh.visible = false;
                     continue;
@@ -831,10 +881,12 @@ export const SpatialTiltStage: React.FC<SpatialTiltStageProps> = ({
 
                 // 复刻 2D 入场上滑 (24px/20px -> 0) 与 0.45s 离场向上漂浮 (-16px/-12px) 及微缩 (0.95)
                 const entrySlidePx = (isTilt ? 24 : 20) * (1 - segEase);
-                const exitLiftPx = (isTilt ? 18 : 13) * exitProgress;
-                const exitShrink = isTilt ? (1 - 0.05 * exitProgress) : (1 - 0.025 * exitProgress);
+                const exitLiftPx = (isTilt ? 18 : 13) * motionExit;
+                const exitShrink = isTilt ? (1 - 0.05 * motionExit) : (1 - 0.025 * motionExit);
                 const segScale = (isTilt ? 0.92 + 0.08 * segEase : 1) * exitShrink;
-                const segZ = STAGE_Z + (isTilt ? TILT_Z_OFFSET : 0) - exitProgress * 0.05;
+                const segZ = STAGE_Z + (isTilt ? TILT_Z_OFFSET : 0)
+                    + LINE_ENTRY_PUSH_M * (1 - segEase)
+                    + LINE_EXIT_PUSH_M * motionExit;
 
                 const pulse = chSlot.timing ? getCharPulseIntensity(now, chSlot.timing) : 0;
                 const pulseMult = isTilt ? 0.18 : 0.15;
@@ -860,7 +912,7 @@ export const SpatialTiltStage: React.FC<SpatialTiltStageProps> = ({
                 );
 
                 const entryBlurPx = (1 - charReveal) * 4.5;
-                const exitBlurPx = exitProgress * 5.6;
+                const exitBlurPx = motionExit * 5.6;
                 const glowStrength = pulse * (isTilt ? 0.58 : 0.42) * (1 - exitProgress);
 
                 const u = matList[i].uniforms as SpatialTextMaterialUniforms;

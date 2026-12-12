@@ -14,10 +14,10 @@ import { hashSeed, seededUnit, type DioramaVec } from './cameraPath';
 
 /** Seconds the camera flight lasts. Long and gently eased so the move reads as a languid cinematic
  * push rather than a rushed dash across the gap. */
-export const TRANSITION_DURATION = 3.2;
-/** World distance the incoming corridor is spawned from the outgoing one. Beyond the fog far plane (30),
- * so the new scene begins fully fogged/invisible and only reveals as the camera closes the gap. */
-export const TRANSITION_DISTANCE = 46;
+export const TRANSITION_DURATION = 3.5;
+/** World distance the incoming corridor is spawned from the outgoing one. Beyond the far fade plane (54),
+ * so the new scene begins fully invisible and only reveals as the camera closes the gap. */
+export const TRANSITION_DISTANCE = 58;
 /** Peak roll (radians) the camera banks into its arc mid-flight, heavily restrained for VR horizon comfort -
  * zero at both ends. */
 export const TRANSITION_BANK = 0.025;

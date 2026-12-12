@@ -21,12 +21,13 @@ import {
     isBeatFxReady,
 } from '../services/beatFx/beatFxLive';
 import { usePicoSpatialStore } from './usePicoSpatialStore';
+import { SpatialPulseShowpieces } from './SpatialPulseShowpieces';
 
 // src/spatial/SpatialCloudCrystalEnvironment.tsx
 // PICO Space Pro (双 4K Micro-OLED) 原生 3D 空间背景环境层（V2 自主弹性波包版）：
 // 1. 寂静星空 (starry)         — 360° 三层无极点畸变针尖星天球 + 近景 6DoF 空间视差微星
 // 2. 几何海   (geo-sea)        — 100% 零填充面·纯发光线框 85m 等边三角晶格海洋（fwidth 抗锯齿线芯+微晕+交点星芒，自主弹性海浪波包流光）
-// 3. 律动粒子 (pulse-particles) — 12,000 枚高 PPD 精细微粒三维流光极光丝带幕 + 悬浮多面体星云簇 + 黄金角微尘（镜台同源弹性波包涟漪，零扑脸眩晕）
+// 3. 律动粒子 (pulse-particles) — ≤14,000 枚独立随机漂移的 8 种形态星团（寿命重生）+ 稀疏银河微尘（镜台同源弹性波包涟漪，零扑脸眩晕）
 // 4. 空       (void)           — 100% #000000 纯黑无垠真空，过渡完成后全部环境网格 visible=false 零 GPU 开销
 
 export interface SpatialCloudCrystalEnvironmentProps {
@@ -319,17 +320,212 @@ void main() {
 `;
 
 // ============================================================================
-// 3. 律动粒子 (pulse-particles) — 大间距三维游弋星团 + 离散流光星流群 + 银河涡流微尘
-//    承袭镜台 Diorama 自主弹性波包与硬件裁剪管线，100% 纯黑真空大留白，全粒子簇连续三维巡航流动。
+// 3. 律动粒子 (pulse-particles) — 独立随机漂移的多形态星团 + 稀疏银河微尘
+//    去轨道化：每团由 seeded 出生点 + 着色器内时间驱动的缓漂/低频旋度噪声/寿命淡入淡出重生；
+//    承袭镜台 Diorama 自主弹性波包与硬件裁剪管线。零每帧 CPU 缓冲写入。
 // ============================================================================
+
+/** 律动粒子全部可调参数（集中管理）。 */
+export const PULSE_PARTICLE_TUNING = {
+    seed: 20260611,
+    /** 总点数上限（团点 + 微尘） */
+    totalPointBudget: 14000,
+    moteCount: 800,
+    minPointsPerCluster: 120,
+    /** 团尺寸分级：半径在 [rMin, rMax] 内对数均匀分布；出生壳层 [shellMin, shellMax] m */
+    sizeClasses: [
+        { count: 8, rMin: 0.35, rMax: 0.7, shellMin: 7.5, shellMax: 26.0 },
+        { count: 6, rMin: 0.7, rMax: 1.3, shellMin: 12.0, shellMax: 36.0 },
+        { count: 3, rMin: 1.3, rMax: 2.4, shellMin: 30.0, shellMax: 52.0 },
+        { count: 2, rMin: 2.8, rMax: 4.2, shellMin: 40.0, shellMax: 70.0 },
+    ],
+    /** 团型数量（0 旋臂 1 编织环 2 球壳 3 薄盘星云 4 双螺旋带 5 彗星流 6 噪声云 7 同心多环） */
+    kindCount: 8,
+    /** 漂移 / 寿命 */
+    driftSpeedMin: 0.03,
+    driftSpeedMax: 0.10,
+    lifeMin: 40,
+    lifeMax: 90,
+    /** 寿命首尾淡入淡出占比（≥40s×0.09≈3.6s，保证重生无突跳） */
+    fadeFraction: 0.09,
+    /** 预生成的出生点槽位数（寿命轮转取模） */
+    birthCycles: 3,
+    /** 低频旋度噪声：空间频率 / 时间频率 / 幅度(m) */
+    curlSpatial: 0.07,
+    curlTime: 0.045,
+    curlAmp: 0.9,
+    /** 漂移方向切向偏置（0=纯随机，1=纯环绕） */
+    driftTangentBias: 0.6,
+    /** 出生点：避开正前方歌词走廊的半锥角(°) 与出生点垂直方向限幅；团间最小间距 = (ri+rj)*k + margin */
+    corridorHalfAngleDeg: 32,
+    maxAbsDirY: 0.75,
+    spacingScale: 1.35,
+    spacingMargin: 2.0,
+    /** 响应：每团随机增益 / 非偏好频段衰减 / 位移（较旧版减半）/ 呼吸 / 局部闪亮 */
+    gainMin: 0.4,
+    gainMax: 1.4,
+    offBandWeight: 0.28,
+    displacement: 0.17,
+    breathIdle: 0.035,
+    breathAudio: 0.05,
+    /** 流速：基础 / 音乐增量上限 / 总上限 / 阻尼（damp 系数，越小越“黏”） */
+    flowBase: 0.22,
+    flowMusicMax: 0.12,
+    flowCap: 0.34,
+    flowDamping: 0.9,
+    /** 团自转（rad/s，随机符号）与内部涡流幅度（相对半径） */
+    spinMin: 0.02,
+    spinMax: 0.06,
+    swirlAmp: 0.12,
+    /** 点尺寸随团半径放大（0.35m→min, 3.2m→max） */
+    sizeScaleMin: 0.85,
+    sizeScaleMax: 1.7,
+    /** 视距：近眼淡出 / 远端淡出 */
+    nearFade: [3.15, 4.45] as const,
+    farFade: [62.0, 80.0] as const,
+    /** Deep-space depth dimming: alpha x mix(1, distAlphaMin, smoothstep(distDim[0], distDim[1], camDist)); size x mix(1, distSizeMin, ..) */
+    distDim: [8.0, 40.0] as const,
+    distAlphaMin: 0.25,
+    distSizeMin: 0.72,
+    /** Far objects shift toward this cool dark desaturated tint (farTintMix at full distance) and darken by distDarken */
+    farTint: [0.30, 0.38, 0.52] as const,
+    farTintMix: 0.55,
+    distDarken: 0.55,
+    /** Overall intensity multipliers (previously 1.0) */
+    pointAlphaScale: 0.7,
+    glowAlphaScale: 0.65,
+    /** Overbright clamps (max channel) for core / glow pass, glow alpha cap */
+    coreColorCap: 0.78,
+    glowColorCap: 0.62,
+    glowAlphaCap: 0.14,
+    /** Palette: HSL saturation range / lightness range for particle colours, weight of theme colour vs space palette */
+    paletteSat: [0.35, 0.5] as const,
+    paletteLight: [0.4, 0.58] as const,
+    themeWeight: 0.3,
+    spacePalette: ['#5f7fa6', '#7c6a9e', '#4f8a8c', '#a08c78', '#a07482'] as const,
+} as const;
+
+interface PulseClusterPlan {
+    radius: number;
+    points: number;
+    kind: number;
+    slot: number;
+    life: number;
+    offset: number;
+    driftSpeed: number;
+    gain: number;
+    band: number;
+    spin: number;
+    births: Array<[number, number, number, number]>; // x,y,z,seed
+}
+
+const buildPulseClusterPlan = (): PulseClusterPlan[] => {
+    const T = PULSE_PARTICLE_TUNING;
+    let s = T.seed >>> 0;
+    const rnd = (): number => {
+        s = (s + 0x6d2b79f5) >>> 0;
+        let t = s;
+        t = Math.imul(t ^ (t >>> 15), t | 1);
+        t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+
+    const plans: PulseClusterPlan[] = [];
+    const shells: Array<[number, number]> = [];
+    for (const cls of T.sizeClasses) {
+        for (let k = 0; k < cls.count; k += 1) {
+            const radius = Math.exp(Math.log(cls.rMin) + rnd() * (Math.log(cls.rMax) - Math.log(cls.rMin)));
+            const ci = plans.length;
+            const life = T.lifeMin + rnd() * (T.lifeMax - T.lifeMin);
+            plans.push({
+                radius,
+                points: 0,
+                kind: (ci * 3) % T.kindCount,
+                slot: ci % 3,
+                life,
+                offset: rnd() * life,
+                driftSpeed: T.driftSpeedMin + rnd() * (T.driftSpeedMax - T.driftSpeedMin),
+                gain: T.gainMin + rnd() * (T.gainMax - T.gainMin),
+                band: Math.floor(rnd() * 3),
+                spin: (rnd() < 0.5 ? -1 : 1) * (T.spinMin + rnd() * (T.spinMax - T.spinMin)),
+                births: [],
+            });
+            shells.push([cls.shellMin, cls.shellMax]);
+        }
+    }
+
+    // 点数按半径线性分配，总量受预算约束
+    const clusterBudget = T.totalPointBudget - T.moteCount;
+    const radiusSum = plans.reduce((a, p) => a + p.radius, 0);
+    for (const p of plans) {
+        p.points = Math.max(T.minPointsPerCluster, Math.floor((clusterBudget * p.radius) / radiusSum));
+    }
+
+    // 出生点：由大到小放置，球壳采样 + 避开前方走廊 + 拒绝采样最小间距（全部槽位互斥）
+    const placed: Array<{ x: number; y: number; z: number; r: number }> = [];
+    const cosCorridor = Math.cos((T.corridorHalfAngleDeg * Math.PI) / 180);
+    const order = plans.map((_, i) => i).sort((a, b) => plans[b]!.radius - plans[a]!.radius);
+    for (const ci of order) {
+        const plan = plans[ci]!;
+        const [shellMin, shellMax] = shells[ci]!;
+        for (let slot = 0; slot < T.birthCycles; slot += 1) {
+            let relax = 1;
+            let best: [number, number, number, number] | null = null;
+            for (let attempt = 0; attempt < 400 && !best; attempt += 1) {
+                if (attempt > 0 && attempt % 100 === 0) relax *= 0.8;
+                const dy = (rnd() * 2 - 1) * T.maxAbsDirY;
+                const az = rnd() * Math.PI * 2;
+                const ring = Math.sqrt(1 - dy * dy);
+                const dx = Math.cos(az) * ring;
+                const dz = Math.sin(az) * ring;
+                const dist = shellMin + rnd() * (shellMax - shellMin);
+                // 走廊：前方 -Z 半锥角 + 团自身角半径
+                const angHalf = Math.acos(cosCorridor) + Math.asin(Math.min(1, (plan.radius * 1.2) / dist));
+                if (Math.acos(Math.max(-1, Math.min(1, -dz))) < angHalf) continue;
+                const x = dx * dist;
+                const y = dy * dist;
+                const z = dz * dist;
+                let ok = true;
+                for (const q of placed) {
+                    const need = (plan.radius + q.r) * T.spacingScale * relax + T.spacingMargin * relax;
+                    if (Math.hypot(x - q.x, y - q.y, z - q.z) < need) { ok = false; break; }
+                }
+                if (ok) best = [x, y, z, rnd()];
+            }
+            if (!best) {
+                // 极端兜底：背向 +Z 半球
+                const az = rnd() * Math.PI - Math.PI / 2;
+                const dist = shellMax;
+                best = [Math.sin(az) * dist * 0.5, (rnd() - 0.5) * 6, Math.cos(az) * dist, rnd()];
+            }
+            plan.births.push(best);
+            placed.push({ x: best[0], y: best[1], z: best[2], r: plan.radius });
+        }
+    }
+    return plans;
+};
+
+const PULSE_CLUSTER_PLAN: readonly PulseClusterPlan[] = buildPulseClusterPlan();
+const PULSE_CLUSTER_COUNT = PULSE_CLUSTER_PLAN.length;
+const PULSE_BIRTH_CYCLES = PULSE_PARTICLE_TUNING.birthCycles;
+
+const makePulseClusterUniformArrays = () => ({
+    a: PULSE_CLUSTER_PLAN.map(p => new THREE.Vector4(p.radius, p.life, p.offset, p.driftSpeed)),
+    b: PULSE_CLUSTER_PLAN.map(p => new THREE.Vector4(p.gain, p.band, p.spin, p.kind)),
+    birth: PULSE_CLUSTER_PLAN.flatMap(p => p.births.map(b => new THREE.Vector4(b[0], b[1], b[2], b[3]))),
+});
+
+const glslFloat = (v: number): string => (Number.isInteger(v) ? `${v}.0` : `${v}`);
 
 const COHERENT_PARTICLES_VERT = /* glsl */ `
 #define RIPPLE_COUNT ${RIPPLE_COUNT}
+#define CLUSTER_COUNT ${PULSE_CLUSTER_COUNT}
+#define BIRTH_CYCLES ${PULSE_BIRTH_CYCLES}
 
 attribute vec3 aNormal;
 attribute vec3 aAnchor;
-attribute vec4 aScale; // x: localRadius, y: layerKind (0=shoalStream, 1=roamingCluster, 2=currentMote), z: colorSlot, w: phase
-attribute vec2 aWave;  // layer0: (shoalU, crossV); layer1: (clusterIdx, orbitDir); layer2: (flowDir, riseSpeed)
+attribute vec4 aScale; // x: localRadius, y: layerKind (1=cluster, 2=mote), z: colorSlot, w: phase
+attribute vec2 aWave;  // cluster: (clusterIdx, pointMask); mote: (flowDir, riseSpeed)
 
 uniform float uTime;
 uniform float uTravelPhase;
@@ -345,6 +541,9 @@ uniform vec3 uAccentColor;
 uniform vec3 uSecondaryColor;
 uniform vec4 uPartRippleSrc[RIPPLE_COUNT];   // xyz: unitSphereDir, w: birthTime
 uniform vec4 uPartRippleShape[RIPPLE_COUNT]; // x: strength, y: speed, z: width, w: wavenumber
+uniform vec4 uClusterA[CLUSTER_COUNT];       // radius, lifetime, timeOffset, driftSpeed
+uniform vec4 uClusterB[CLUSTER_COUNT];       // gain, band, spinRate(rad/s), kind
+uniform vec4 uClusterBirth[CLUSTER_COUNT * BIRTH_CYCLES]; // xyz birth, w seed
 
 varying vec3 vColor;
 varying float vAlpha;
@@ -360,7 +559,10 @@ vec3 rotateYX(vec3 v, float ay, float ax) {
 }
 
 vec3 curlDrift3D(vec3 p, float phase, float t) {
-    float s1 = fract(sin(dot(p, vec3(12.9898, 78.233, 37.719)) + phase * 3.17) * 43758.5453);
+    // FIX(twitch): hash seeds ONLY from the stable per-cluster/per-point phase. It used to hash dot(p,..) where p
+    // (cluster centre / mote position) moves every frame, so fract(sin(huge)) re-rolled slowOrb frequencies and
+    // phases each frame -> metre-scale per-frame jumps of whole clusters and motes (the visible 'twitching').
+    float s1 = fract(sin(phase * 12.9898 + 4.137) * 43758.5453);
     float s2 = fract(s1 * 17.31 + 0.6180339);
     float s3 = fract(s2 * 23.77 + s1 * 11.13);
     vec3 wave = vec3(
@@ -376,41 +578,26 @@ vec3 curlDrift3D(vec3 p, float phase, float t) {
     return wave * 0.52 + slowOrb;
 }
 
-// 三条大跨度倾斜闭合星流轨道（R ≈ 6.8m / 11.8m / 16.6m，正前方自动高拱或低潜绕开中央歌词视锥）
-vec3 evalStreamSpine(float streamId, float th) {
-    float rBase = streamId < 0.5 ? 6.8 : (streamId < 1.5 ? 11.8 : 16.6);
-    float rUndul = streamId < 0.5
-        ? (0.78 * sin(th * 2.0 + 0.6))
-        : (streamId < 1.5 ? (1.15 * cos(th * 2.0 - 0.85)) : (1.55 * sin(th * 3.0 + 1.35)));
-    float r = rBase + rUndul;
-
-    float x = sin(th) * r;
-    float z = -cos(th) * r;
-
-    float frontFactor = cos(th); // +1 为正前方 -Z
-    float sideFactor = sin(th);
-    float y = streamId < 0.5
-        ? (0.85 + 2.45 * frontFactor + 0.95 * sideFactor + 0.52 * sin(th * 2.0))
-        : (streamId < 1.5
-            ? (-0.60 - 2.55 * frontFactor - 1.10 * sideFactor + 0.72 * cos(th * 2.0))
-            : (1.20 + 3.55 * frontFactor - 1.40 * sideFactor + 0.92 * sin(th * 3.0)));
-    return vec3(x, y, z);
-}
-
 float evalParticlePacket(float r, float age, vec4 shape) {
     float dr = r - age * shape.y;
     float k = min(shape.w, 6.4); // Nyquist 安全波数上限，杜绝波峰散碎化
     float packet = exp(-(dr * dr) / max(0.04, shape.z * shape.z)) * sin(dr * k);
-    return shape.x * packet * exp(-age * 1.08) * exp(-r * 0.34);
+    // FIX(twitch): soft attack + guaranteed-zero tail before the ring-buffer slot can be reused (no pop on reuse)
+    float env = smoothstep(0.0, 0.55, age) * (1.0 - smoothstep(2.7, 4.0, age)) * exp(-age * 0.45);
+    return shape.x * packet * env * exp(-r * 0.34);
+}
+
+void cullPoint() {
+    gl_PointSize = 0.0;
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    vColor = vec3(0.0);
+    vAlpha = 0.0;
+    vReaction = 0.0;
 }
 
 void main() {
     if (uParticleWeight <= 0.003) {
-        gl_PointSize = 0.0;
-        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-        vColor = vec3(0.0);
-        vAlpha = 0.0;
-        vReaction = 0.0;
+        cullPoint();
         return;
     }
 
@@ -420,90 +607,45 @@ void main() {
     float phase = aScale.w;
 
     float audioSwell = 0.0;
-    float idleSwell = 0.0;
     float extraMask = 1.0;
+    float sizeScale = 1.0;
     vec3 localWorld = vec3(0.0);
     vec3 shadePos = vec3(0.0);
 
-    if (layerKind < 0.5) {
-        // 第一层：大间距离散流光粒子游弋群（9 团彗尾状粒子群沿 3 层立体倾斜星轨持续向前巡航流动）
-        float streamId = aAnchor.x;
-        float baseTheta = aAnchor.y;
-        float flowDir = aAnchor.z;
-        float streamOmega = streamId < 0.5 ? 0.195 : (streamId < 1.5 ? 0.142 : 0.104);
-
-        // 簇内微粒前后穿插游动（有界振荡保证粒子团之间 11m~28m 的纯净暗空大间距永不弥散）
-        float swimSlide = 0.072 * sin(uTravelPhase * (1.15 + position.z * 0.78) + phase);
-        float th = baseTheta + flowDir * uTravelPhase * streamOmega + swimSlide;
-
-        vec3 pCurr = evalStreamSpine(streamId, th);
-        vec3 pNext = evalStreamSpine(streamId, th + 0.032 * flowDir);
-        vec3 tang = normalize(pNext - pCurr);
-        vec3 radialDir = normalize(vec3(pCurr.x, 0.0, pCurr.z) + vec3(0.0, 0.0, -0.0001));
-        vec3 binorm = normalize(cross(tang, radialDir));
-        vec3 surfNorm = normalize(cross(binorm, tang));
-
-        // 粒子群行进时围绕流向切线持续螺旋翻卷
-        float twist = th * 1.85 + flowDir * uTravelPhase * 0.72 + aWave.x * 1.35;
-        float ct = cos(twist);
-        float st = sin(twist);
-        vec3 axisAcross = binorm * ct + surfNorm * st;
-        vec3 axisNorm = -binorm * st + surfNorm * ct;
-
-        vec3 crossOutward = normalize(axisAcross * aNormal.x + axisNorm * aNormal.y + tang * 0.08);
-        vec3 baseCrossOffset = axisAcross * position.x + axisNorm * position.y;
-        shadePos = vec3(aWave.x * 1.6, aWave.y, streamId * 0.5);
-
-        idleSwell = 0.14 * sin(aWave.x * 3.4 - uTravelPhase * 1.65 + phase)
-                  + 0.08 * cos(th * 2.0 + aWave.y * 2.1 - uTravelPhase * 1.05);
-
-        vec3 worldDir = normalize(pCurr + baseCrossOffset);
-        for (int i = 0; i < RIPPLE_COUNT; i += 1) {
-            vec4 src = uPartRippleSrc[i];
-            vec4 shp = uPartRippleShape[i];
-            float age = uTime - src.w;
-            if (shp.x <= 0.001 || age < 0.0 || age > 4.6) continue;
-            float sphDist = distance(worldDir, src.xyz) * 2.15 + aWave.x * 0.28;
-            audioSwell += evalParticlePacket(sphDist, age, shp);
+    if (layerKind < 1.5) {
+        // 星团：独立随机出生点 + 时间驱动缓漂 + 低频旋度噪声 + 寿命淡入淡出重生（零 CPU 逐帧更新）
+        int ci = int(aWave.x + 0.5);
+        vec4 cA = uClusterA[ci];
+        vec4 cB = uClusterB[ci];
+        float clusterR = cA.x;
+        float lifeT = cA.y;
+        float tc = uTime + cA.z;
+        float cyc = floor(tc / lifeT);
+        float fr = tc / lifeT - cyc;
+        float fadeF = ${glslFloat(PULSE_PARTICLE_TUNING.fadeFraction)};
+        float lifeFade = smoothstep(0.0, fadeF, fr) * (1.0 - smoothstep(1.0 - fadeF, 1.0, fr));
+        if (lifeFade < 0.004) {
+            cullPoint();
+            return;
         }
 
-        float crestGate0 = smoothstep(0.06, 0.44, abs(audioSwell));
-        float fine0 = sin(aWave.x * 9.0 + uTime * 2.9 + phase) * cos(aWave.y * 5.0 - uTime * 2.4);
-        audioSwell += fine0 * (uTrebleDetail * crestGate0 * 0.26);
+        int slot = int(mod(cyc, float(BIRTH_CYCLES)));
+        vec4 bd = uClusterBirth[ci * BIRTH_CYCLES + slot];
+        vec3 bdir = normalize(bd.xyz);
+        float sa = bd.w * 6.2831853;
+        vec3 rndv = vec3(cos(sa), (fract(bd.w * 7.31) - 0.5) * 0.7, sin(sa));
+        vec3 dirv = normalize(rndv - bdir * dot(rndv, bdir) * ${glslFloat(PULSE_PARTICLE_TUNING.driftTangentBias)});
 
-        float totalSwell0 = clamp(audioSwell + idleSwell, -1.55, 1.55) * 0.42;
-        vec3 swirl = curlDrift3D(vec3(aWave.x * 1.8, aWave.y * 1.4, streamId), phase, uTravelPhase * 0.82) * (0.16 * localRadius);
-        float sway = sin(uTravelPhase * 0.78 + phase) * (0.11 * uMidSway * localRadius);
+        vec3 clusterCenter = bd.xyz + dirv * (cA.w * fr * lifeT);
+        clusterCenter += curlDrift3D(clusterCenter * ${glslFloat(PULSE_PARTICLE_TUNING.curlSpatial)}, bd.w * 6.2831853, uTime * ${glslFloat(PULSE_PARTICLE_TUNING.curlTime)}) * ${glslFloat(PULSE_PARTICLE_TUNING.curlAmp)};
 
-        localWorld = pCurr + baseCrossOffset + crossOutward * (totalSwell0 * localRadius) + swirl + axisAcross * sway;
-        // 粒子团头尾柔化羽化（头部凝练明亮，长彗尾渐次消融于深空）
-        extraMask = (0.42 + 0.58 * smoothstep(0.0, 0.46, aWave.x)) * (1.0 - 0.18 * smoothstep(0.90, 1.0, aWave.x));
-    } else if (layerKind < 1.5) {
-        // 第二层：6 座大间距三维巡航星团（分处 7.6m / 13.2m / 18.6m 三层反向倾斜轨道持续漫游与自转翻滚）
-        float clusterIdx = aWave.x;
-        float orbitDir = aWave.y;
-        float baseAz = aAnchor.x;
-        float baseR = aAnchor.y;
-        float baseY = aAnchor.z;
-
-        float orbitOmega = baseR < 9.8 ? 0.125 : (baseR < 15.6 ? 0.090 : 0.066);
-        float az = baseAz + orbitDir * uTravelPhase * orbitOmega;
-
-        float rNow = baseR + 0.65 * sin(az * 2.0 + clusterIdx * 1.7);
-        float tiltSign = mod(clusterIdx, 2.0) < 0.5 ? 1.0 : -1.0;
-        float frontArch = tiltSign * (2.25 + baseR * 0.075) * cos(az);
-        float sideTilt = -tiltSign * (1.05 + baseR * 0.048) * sin(az);
-        float yMeander = 0.52 * sin(az * 3.0 + clusterIdx * 2.1);
-
-        vec3 clusterCenter = vec3(
-            sin(az) * rNow,
-            baseY + frontArch + sideTilt + yMeander,
-            -cos(az) * rNow
-        );
-
-        // 星团一边巡航一边缓慢三维自转 + 内部涡流呼吸，彻底告别原地僵立
-        float spinY = uTravelPhase * (0.36 * orbitDir) + clusterIdx * 1.047;
-        float spinX = sin(uTravelPhase * 0.22 + clusterIdx * 1.7) * 0.54;
+        // 缓慢自转（rad/s，按基础流速归一）；彗星流头部朝向漂移方向
+        float spinY = bd.w * 6.2831853 + uTravelPhase * cB.z / ${glslFloat(PULSE_PARTICLE_TUNING.flowBase)};
+        float spinX = (fract(bd.w * 13.7) - 0.5) * 1.5;
+        if (cB.w > 4.5 && cB.w < 5.5) {
+            spinY = atan(dirv.x, dirv.z);
+            spinX = 0.0;
+        }
 
         vec3 unitPos = position / localRadius;
         vec3 rotPos = rotateYX(position, spinY, spinX);
@@ -511,28 +653,34 @@ void main() {
         vec3 rotNorm = rotateYX(normalize(aNormal), spinY, spinX);
         shadePos = rotUnit;
 
-        idleSwell = 0.12 * sin(unitPos.x * 1.9 + uTravelPhase * 0.85 + phase) * cos(unitPos.z * 1.6 - uTravelPhase * 0.64)
-                  + 0.07 * sin(unitPos.y * 2.2 - uTravelPhase * 0.92);
-
+        // 空间一致的波包：以团内点的世界方向取距，音浪自远而近扫过各团
+        vec3 waveDir = normalize(clusterCenter + rotPos);
+        float gainC = cB.x;
         for (int i = 0; i < RIPPLE_COUNT; i += 1) {
             vec4 src = uPartRippleSrc[i];
             vec4 shp = uPartRippleShape[i];
             float age = uTime - src.w;
             if (shp.x <= 0.001 || age < 0.0 || age > 4.6) continue;
-            audioSwell += evalParticlePacket(distance(rotUnit, src.xyz), age, shp);
+            float bandSel = floor(float(i) / 3.0);
+            float bw = abs(bandSel - cB.y) < 0.5 ? 1.0 : ${glslFloat(PULSE_PARTICLE_TUNING.offBandWeight)};
+            audioSwell += evalParticlePacket(distance(waveDir, src.xyz) * 2.15, age, shp) * bw;
         }
+        audioSwell *= gainC;
 
-        float crestGate1 = smoothstep(0.06, 0.44, abs(audioSwell));
-        float fine1 = sin(unitPos.x * 4.8 + uTime * 2.8) * cos(unitPos.y * 4.5 - uTime * 2.5);
-        audioSwell += fine1 * (uTrebleDetail * crestGate1 * 0.26);
+        // FIX(twitch): removed the uTime*2.8 'fine' displacement term (0.45 Hz per-point oscillation gated by noisy treble)
 
-        float totalSwell1 = clamp(audioSwell + idleSwell, -1.55, 1.55) * 0.34;
-        vec3 internalFlow = curlDrift3D(unitPos * 1.25, phase, uTravelPhase * 0.88) * (0.20 * localRadius);
-        vec3 midDrift = vec3(cos(az), 0.25, sin(az)) * (sin(uTravelPhase * 0.72 + phase) * 0.10 * uMidSway * localRadius);
+        float swellC = clamp(audioSwell, -1.55, 1.55);
+        // 呼吸（整体缩放）+ 减半的法向位移；待机以 uTime 呼吸，不依赖流速
+        float breath = 1.0 + ${glslFloat(PULSE_PARTICLE_TUNING.breathIdle)} * sin(uTime * 0.42 + bd.w * 17.0)
+                     + swellC * ${glslFloat(PULSE_PARTICLE_TUNING.breathAudio)};
+        vec3 internalFlow = curlDrift3D(unitPos * 1.25, phase, uTravelPhase * 0.88) * (${glslFloat(PULSE_PARTICLE_TUNING.swirlAmp)} * localRadius);
+        vec3 midDrift = dirv * (sin(uTime * 0.3 + phase) * 0.06 * uMidSway * localRadius);
 
-        localWorld = clusterCenter + rotPos + rotNorm * (totalSwell1 * localRadius) + internalFlow + midDrift;
+        localWorld = clusterCenter + rotPos * breath + rotNorm * (swellC * ${glslFloat(PULSE_PARTICLE_TUNING.displacement)} * localRadius) + internalFlow + midDrift;
+        extraMask = lifeFade * aWave.y;
+        sizeScale = mix(${glslFloat(PULSE_PARTICLE_TUNING.sizeScaleMin)}, ${glslFloat(PULSE_PARTICLE_TUNING.sizeScaleMax)}, clamp((clusterR - 0.35) / 2.85, 0.0, 1.0));
     } else {
-        // 第三层：稀疏银河环流微尘（差速螺旋巡航 + 垂直无接缝循环上升漂流，衬托深空流动感且不填满留白）
+        // 稀疏银河环流微尘（差速螺旋巡航 + 垂直无接缝循环上升，衬托深空流动感且不填满留白）
         float rCyl = aAnchor.x + 0.58 * sin(uTravelPhase * 0.26 + phase);
         float flowSign = aWave.x;
         float riseSpeed = aWave.y;
@@ -557,7 +705,7 @@ void main() {
         }
     }
 
-    float amplitude = layerKind < 0.5 ? 0.42 : (layerKind < 1.5 ? 0.34 : 0.16);
+    float amplitude = layerKind < 1.5 ? 0.34 : 0.16;
     float d = clamp(abs(clamp(audioSwell, -1.55, 1.55) * amplitude) / 0.34, 0.0, 1.0);
     float crestGate = smoothstep(0.06, 0.44, abs(audioSwell));
 
@@ -571,39 +719,35 @@ void main() {
     vec3 worldPos = (modelMatrix * vec4(localWorld, 1.0)).xyz;
     float camDist = distance(worldPos, cameraPosition);
 
-    // 严格保护中央 R < 3.2m 舞台净空球，并将远景视距扩展至 25.5m 以容纳大间距深空星团巡航
-    float nearLife = smoothstep(3.15, 4.45, camDist);
-    float farLife = 1.0 - smoothstep(18.5, 25.8, camDist);
+    // 严格保护中央 R < 3.15m 舞台净空球；远端淡出覆盖大尺寸远景团
+    float nearLife = smoothstep(${glslFloat(PULSE_PARTICLE_TUNING.nearFade[0])}, ${glslFloat(PULSE_PARTICLE_TUNING.nearFade[1])}, camDist);
+    float farLife = 1.0 - smoothstep(${glslFloat(PULSE_PARTICLE_TUNING.farFade[0])}, ${glslFloat(PULSE_PARTICLE_TUNING.farFade[1])}, camDist);
     float life = nearLife * farLife * extraMask * corridorClearance * uParticleWeight * uCalmScale;
+    float depthT = smoothstep(${glslFloat(PULSE_PARTICLE_TUNING.distDim[0])}, ${glslFloat(PULSE_PARTICLE_TUNING.distDim[1])}, camDist);
+    life *= mix(1.0, ${glslFloat(PULSE_PARTICLE_TUNING.distAlphaMin)}, depthT);
 
-    float baseLayerAlpha = layerKind < 0.5 ? 0.56 : (layerKind < 1.5 ? 0.52 : 0.30);
+    float baseLayerAlpha = layerKind < 1.5 ? 0.52 : 0.30;
     vAlpha = uGlowPass > 0.5
-        ? (life * smoothstep(0.08, 0.80, d) * 0.54)
-        : (life * min(0.90, baseLayerAlpha + d * 0.34));
+        ? (life * smoothstep(0.08, 0.80, d) * 0.54 * ${glslFloat(PULSE_PARTICLE_TUNING.glowAlphaScale)})
+        : (life * min(0.90, baseLayerAlpha + d * 0.42) * ${glslFloat(PULSE_PARTICLE_TUNING.pointAlphaScale)});
 
     // Adreno 硬件裁剪：不可见微粒与静止态光晕微粒直接零开销剔除
     if (vAlpha < 0.004) {
-        gl_PointSize = 0.0;
-        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-        vColor = vec3(0.0);
-        vReaction = 0.0;
+        cullPoint();
         return;
     }
 
     vec4 mvPos = viewMatrix * vec4(worldPos, 1.0);
     if (mvPos.z >= -0.05) {
-        gl_PointSize = 0.0;
-        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-        vColor = vec3(0.0);
-        vReaction = 0.0;
+        cullPoint();
         return;
     }
 
-    // 双 4K Micro-OLED 高像素密度精细星点尺寸（远近透视层次分明，无粗大圆斑）
-    float sizeBaseWorld = layerKind > 1.5 ? 0.024 : 0.030;
-    float sizeGainWorld = layerKind > 1.5 ? 0.030 : 0.052;
+    // 双 4K Micro-OLED 高像素密度精细星点尺寸（团越大点越大，补偿低密度）
+    float sizeBaseWorld = layerKind > 1.5 ? 0.024 : 0.030 * sizeScale;
+    float sizeGainWorld = layerKind > 1.5 ? 0.030 : 0.052 * sizeScale;
     float glowExpand = mix(1.0, 2.15, uGlowPass);
-    float sizeWorld = (sizeBaseWorld + (pow(d, 2.3) + uTrebleDetail * crestGate * 0.24) * sizeGainWorld) * glowExpand;
+    float sizeWorld = (sizeBaseWorld + (pow(d, 2.3) + uTrebleDetail * crestGate * 0.06) * sizeGainWorld) * glowExpand * mix(1.0, ${glslFloat(PULSE_PARTICLE_TUNING.distSizeMin)}, depthT);
     float projectedPx = sizeWorld * uViewportHeight * projectionMatrix[1][1] * 0.5 / (-mvPos.z);
     gl_PointSize = clamp(projectedPx, mix(1.3, 1.9, uGlowPass), mix(11.2, 23.0, uGlowPass));
     gl_Position = projectionMatrix * mvPos;
@@ -614,8 +758,13 @@ void main() {
     wgt *= wgt;
     wgt /= max(wgt.x + wgt.y + wgt.z, 0.001);
     vec3 baseCol = uPrimaryColor * wgt.x + uAccentColor * wgt.y + uSecondaryColor * wgt.z;
-    float hot = min(1.0, smoothstep(0.08, 0.78, d) * 0.76 + uTrebleDetail * crestGate * 0.24);
-    vColor = mix(baseCol, mix(uAccentColor, vec3(0.92, 0.97, 1.0), 0.38), hot);
+    float hot = min(1.0, smoothstep(0.08, 0.78, d) * 0.76 + uTrebleDetail * crestGate * 0.08);
+    vColor = mix(baseCol, mix(uAccentColor, vec3(0.66, 0.74, 0.86), 0.30), hot);
+    // atmospheric depth: far -> cooler, darker, desaturated
+    float lum = dot(vColor, vec3(0.299, 0.587, 0.114));
+    vec3 farCol = vec3(${PULSE_PARTICLE_TUNING.farTint.map((v) => v.toFixed(3)).join(', ')}) * (lum * 1.6 + 0.12);
+    vColor = mix(vColor, farCol, depthT * ${glslFloat(PULSE_PARTICLE_TUNING.farTintMix)});
+    vColor *= mix(1.0, ${glslFloat(PULSE_PARTICLE_TUNING.distDarken)}, depthT);
     vReaction = d;
 }
 `;
@@ -637,9 +786,9 @@ void main() {
     if (uGlowPass > 0.5) {
         // 严格限幅柔和星晕，重叠波峰绝不堆叠成刺眼白斑
         float halo = pow(clamp(1.0 - r * 2.0, 0.0, 1.0), 1.95);
-        float alpha = min(0.20, halo * vAlpha * 0.42);
+        float alpha = min(${glslFloat(PULSE_PARTICLE_TUNING.glowAlphaCap)}, halo * vAlpha * 0.42);
         if (alpha < 0.003) discard;
-        gl_FragColor = vec4(min(vColor * 1.05, vec3(0.94)), alpha);
+        gl_FragColor = vec4(min(vColor, vec3(${glslFloat(PULSE_PARTICLE_TUNING.glowColorCap)})), alpha);
         #include <colorspace_fragment>
         return;
     }
@@ -647,7 +796,7 @@ void main() {
     float core = 1.0 - smoothstep(0.08, 0.48, r);
     float alpha = core * vAlpha;
     if (alpha < 0.008) discard;
-    vec3 outCol = vColor * (0.90 + vReaction * 0.18);
+    vec3 outCol = min(vColor * (0.88 + vReaction * 0.12), vec3(${glslFloat(PULSE_PARTICLE_TUNING.coreColorCap)}));
     gl_FragColor = vec4(outCol, alpha);
     #include <colorspace_fragment>
 }
@@ -778,29 +927,18 @@ const buildParallaxStarsGeometry = (count = 260): THREE.BufferGeometry => {
 };
 
 /**
- * 构建 10,000 枚大间距三维流动律动粒子场（彻底杜绝拥挤扎堆与原地停留）：
- * - Layer 0 (5,760 枚): 分布在 3 层大跨度倾斜闭合轨道（6.8m / 11.8m / 16.6m）上的 9 团离散流光彗尾粒子群，
- *   团与团之间保留 11m~29m 纯黑深空大留白，沿三维星轨持续巡航游弋并螺旋翻卷；
- * - Layer 1 (3,120 枚): 6 座紧凑精致的三维漫游星团（双旋臂星系簇、三叶编织环簇、双壳星团），
- *   分处 7.6m / 13.2m / 18.6m 三层反向倾斜轨道持续巡航与三维自转，簇间间距达 15m~37m；
- * - Layer 2 (1,120 枚): 稀疏差速银河环流微尘，连续螺旋漂流与无接缝垂直上升。
- * 全程严守正前方中央歌词阅读走廊净空保护。
+ * 构建律动粒子场（全部为 seeded 静态属性，逐帧零 CPU 缓冲写入）：
+ * - 团点：PULSE_CLUSTER_PLAN 中每个星团按半径比例分配点数，共 8 种团型
+ *   （旋臂 / 编织环 / 球壳 / 薄盘星云 / 双螺旋带 / 彗星流 / 噪声云 / 同心多环）；
+ *   位置、漂移、寿命重生全部由着色器按 uTime 与 uniform 出生点计算。
+ * - 微尘：稀疏差速银河环流微尘。
+ * 总点数 ≤ PULSE_PARTICLE_TUNING.totalPointBudget。
  */
 const buildCoherentHarmonicParticlesGeometry = (): THREE.BufferGeometry => {
-    const streamConfigs = [
-        { streamId: 0, shoalCount: 3, stepsU: 38, strandsV: 16, arcSpan: 0.44, crossR: 0.42, flowDir: 1, phaseOffset: 0.22, colorBase: 0 },
-        { streamId: 1, shoalCount: 3, stepsU: 42, strandsV: 16, arcSpan: 0.38, crossR: 0.56, flowDir: -1, phaseOffset: 1.18, colorBase: 1 },
-        { streamId: 2, shoalCount: 3, stepsU: 40, strandsV: 16, arcSpan: 0.34, crossR: 0.72, flowDir: 1, phaseOffset: 2.08, colorBase: 2 },
-    ] as const;
-
-    const streamTotal = streamConfigs.reduce((acc, c) => acc + c.shoalCount * c.stepsU * c.strandsV, 0); // 5,760
-
-    const clusterCount = 6;
-    const pointsPerCluster = 520;
-    const clusterTotal = clusterCount * pointsPerCluster; // 3,120
-
-    const moteTotal = 1120;
-    const totalPoints = streamTotal + clusterTotal + moteTotal; // 10,000
+    const T = PULSE_PARTICLE_TUNING;
+    const clusterTotal = PULSE_CLUSTER_PLAN.reduce((a, p) => a + p.points, 0);
+    const moteTotal = T.moteCount;
+    const totalPoints = clusterTotal + moteTotal;
 
     const positions = new Float32Array(totalPoints * 3);
     const normals = new Float32Array(totalPoints * 3);
@@ -842,148 +980,159 @@ const buildCoherentHarmonicParticlesGeometry = (): THREE.BufferGeometry => {
         ptr += 1;
     };
 
-    // 1) 9 团大间距离散流光粒子游弋群（分布在 3 条立体倾斜闭合星轨上，团间留出宽阔纯黑深空）
-    for (let si = 0; si < streamConfigs.length; si += 1) {
-        const cfg = streamConfigs[si]!;
-        for (let shi = 0; shi < cfg.shoalCount; shi += 1) {
-            const shoalCenterAz = cfg.phaseOffset + (shi / cfg.shoalCount) * Math.PI * 2;
-            const shoalColorSlot = (cfg.colorBase + shi) % 3;
+    const goldenAngle = Math.PI * (3 - Math.sqrt(5));
+    const TAU = Math.PI * 2;
 
-            for (let ui = 0; ui < cfg.stepsU; ui += 1) {
-                // u01: 0.0 (修长彗尾) -> 1.0 (凝练流线头部)
-                const u01 = (ui + 0.5) / cfg.stepsU;
-                const spindleEnvelope = 0.12 + 0.88 * Math.sin(Math.pow(u01, 0.68) * Math.PI);
+    for (let ci = 0; ci < PULSE_CLUSTER_PLAN.length; ci += 1) {
+        const plan = PULSE_CLUSTER_PLAN[ci]!;
+        const R = plan.radius;
+        const n = plan.points;
+        const cPhase = seeded01(ci, 313) * TAU;
+        const salt = 1000 + ci * 53;
+        const rr = (i: number, k: number): number => seeded01(i, salt + k);
 
-                for (let vi = 0; vi < cfg.strandsV; vi += 1) {
-                    const idxSeed = ptr;
-                    const jitterAlong = (seeded01(idxSeed, 17) - 0.5) * (cfg.arcSpan / cfg.stepsU) * 1.65;
-                    const baseTheta = shoalCenterAz + cfg.flowDir * ((u01 - 0.5) * cfg.arcSpan + jitterAlong);
+        for (let pi = 0; pi < n; pi += 1) {
+            let px = 0, py = 0, pz = 0;
+            let nx = 0, ny = 1, nz = 0;
+            let mask = 0.78 + 0.22 * rr(pi, 5);
 
-                    const vAngle = (vi / cfg.strandsV) * Math.PI * 2
-                        + u01 * 2.35
-                        + (seeded01(idxSeed, 31) - 0.5) * 0.42;
-                    // 体积化流线横截面：中心核紧致，外缘轻盈羽化
-                    const radFrac = 0.16 + 0.84 * Math.pow(seeded01(idxSeed, 47), 0.62);
-                    const rCross = cfg.crossR * spindleEnvelope * radFrac;
-
-                    const acrossOffset = Math.cos(vAngle) * rCross;
-                    const normalOffset = Math.sin(vAngle) * rCross * 0.74;
-                    const speedSeed = seeded01(idxSeed, 59);
-                    const pPhase = seeded01(idxSeed, 71) * Math.PI * 2;
-
-                    writePoint(
-                        acrossOffset, normalOffset, speedSeed,
-                        Math.cos(vAngle), Math.sin(vAngle), 0,
-                        cfg.streamId, baseTheta, cfg.flowDir,
-                        cfg.crossR * 1.45,
-                        0,
-                        shoalColorSlot,
-                        pPhase,
-                        u01,
-                        Math.cos(vAngle),
-                    );
+            switch (plan.kind) {
+                case 0: { // 双旋臂星系
+                    const arm = pi & 1;
+                    const s = (Math.floor(pi / 2) + 0.5) / (n / 2);
+                    const rArm = Math.pow(s, 0.62) * R;
+                    const armAngle = arm * Math.PI + s * 4.25 + (rr(pi, 1) - 0.5) * 0.46;
+                    const scatterR = (rr(pi, 2) - 0.5) * 0.22 * R;
+                    const scatterY = (rr(pi, 3) - 0.5) * (0.44 - 0.26 * s) * R;
+                    const rad = Math.max(0.06 * R, rArm + scatterR);
+                    px = Math.cos(armAngle) * rad;
+                    pz = Math.sin(armAngle) * rad;
+                    py = scatterY + Math.sin(armAngle * 2.0) * 0.14 * rArm;
+                    nx = px; ny = py * 1.45 + 0.02 * R; nz = pz;
+                    break;
+                }
+                case 1: { // 编织环
+                    const uRing = (pi / n) * TAU;
+                    const strand = pi % 13;
+                    const vTube = (strand / 13) * TAU + uRing * 3.0;
+                    const majorR = R * (0.74 + 0.11 * Math.sin(uRing * 3.0));
+                    const minorR = R * (0.23 + 0.07 * rr(pi, 1));
+                    const tc = Math.cos(vTube);
+                    const ts = Math.sin(vTube);
+                    nx = Math.cos(uRing) * tc; ny = ts; nz = Math.sin(uRing) * tc;
+                    px = (majorR + minorR * tc) * Math.cos(uRing);
+                    py = minorR * ts + Math.cos(uRing * 3.0) * R * 0.14;
+                    pz = (majorR + minorR * tc) * Math.sin(uRing);
+                    break;
+                }
+                case 2: { // 双层斐波那契球壳
+                    const yUnit = 1 - ((pi + 0.5) / n) * 2;
+                    const radAtY = Math.sqrt(Math.max(0, 1 - yUnit * yUnit));
+                    const theta = pi * goldenAngle;
+                    nx = Math.cos(theta) * radAtY; ny = yUnit; nz = Math.sin(theta) * radAtY;
+                    const shell = (pi % 3 === 0 ? 0.58 : 0.96) + (rr(pi, 1) - 0.5) * 0.12;
+                    px = nx * R * shell; py = ny * R * shell; pz = nz * R * shell;
+                    break;
+                }
+                case 3: { // 薄盘星云：中心浓、边缘疏，轻微旋臂调制
+                    const u = (pi + 0.5) / n;
+                    const rad = R * Math.pow(u, 0.62);
+                    const a = pi * goldenAngle + 0.9 * Math.sin((rad / R) * 5.0);
+                    const thick = 0.05 * R * (1.0 - 0.6 * (rad / R));
+                    const g = (rr(pi, 1) + rr(pi, 2) + rr(pi, 3) - 1.5) * 1.3;
+                    px = Math.cos(a) * rad; pz = Math.sin(a) * rad; py = g * thick;
+                    nx = px * 0.4; ny = 1; nz = pz * 0.4;
+                    mask = 0.55 + 0.45 * (1 - rad / R) + 0.2 * rr(pi, 5);
+                    break;
+                }
+                case 4: { // 双螺旋带：两股缠绕 + 横档
+                    const s = (pi + 0.5) / n;
+                    const strand = pi & 1;
+                    const rung = rr(pi, 1) < 0.16;
+                    const a = s * TAU * 3.0 + strand * Math.PI;
+                    const hr = R * 0.34 * (0.9 + 0.2 * rr(pi, 2));
+                    const y = (s - 0.5) * 2 * R;
+                    if (rung) {
+                        const k = rr(pi, 3) * 2 - 1;
+                        px = Math.cos(a) * hr * k; pz = Math.sin(a) * hr * k;
+                        py = y + (rr(pi, 4) - 0.5) * 0.04 * R;
+                        mask = 0.6;
+                    } else {
+                        px = Math.cos(a) * hr; pz = Math.sin(a) * hr;
+                        py = y + (rr(pi, 4) - 0.5) * 0.10 * R;
+                    }
+                    nx = Math.cos(a); ny = 0; nz = Math.sin(a);
+                    break;
+                }
+                case 5: { // 彗星流：头 +Z 致密，尾 -Z 稀疏拉长
+                    const s = Math.pow(rr(pi, 1), 2.2);
+                    const spread = R * (0.07 + 0.30 * s) * Math.sqrt(rr(pi, 2));
+                    const a = rr(pi, 3) * TAU;
+                    pz = R * (0.78 - 2.0 * s * 0.95);
+                    px = Math.cos(a) * spread; py = Math.sin(a) * spread;
+                    nx = px; ny = py; nz = 0.3;
+                    mask = 1.0 - 0.72 * s;
+                    break;
+                }
+                case 6: { // 不规则噪声云：多瓣调制的拒绝采样
+                    let best = -1;
+                    for (let t = 0; t < 6; t += 1) {
+                        const dx = rr(pi, 10 + t * 4) * 2 - 1;
+                        const dy = rr(pi, 11 + t * 4) * 2 - 1;
+                        const dz = rr(pi, 12 + t * 4) * 2 - 1;
+                        const l = Math.hypot(dx, dy, dz);
+                        if (l > 1 || l < 1e-3) continue;
+                        const rad = Math.pow(l, 0.6);
+                        const ux = (dx / l) * rad, uy = (dy / l) * rad, uz = (dz / l) * rad;
+                        const nz1 = 0.5 + 0.5 * Math.sin(ux * 4.1 + 1.3) * Math.sin(uy * 3.4 + cPhase) * Math.sin(uz * 4.6 - 0.7);
+                        const score = nz1 - rr(pi, 13 + t * 4) * 0.5;
+                        if (score > best) {
+                            best = score;
+                            px = ux * R; py = uy * R * 0.8; pz = uz * R;
+                            mask = 0.45 + 0.55 * Math.max(0, Math.min(1, nz1));
+                        }
+                        if (score > 0.15) break;
+                    }
+                    if (best < -0.5) { px = (rr(pi, 90) - 0.5) * R; py = (rr(pi, 91) - 0.5) * R; pz = (rr(pi, 92) - 0.5) * R; }
+                    nx = px; ny = py; nz = pz;
+                    break;
+                }
+                default: { // 7: 同心多环（各环倾角不同）
+                    const ringCount = 4;
+                    const k = pi % ringCount;
+                    const per = Math.max(1, Math.floor(n / ringCount));
+                    const a = (Math.floor(pi / ringCount) / per) * TAU + (rr(pi, 1) - 0.5) * 0.06;
+                    const rad = R * (0.32 + 0.68 * (k / (ringCount - 1)));
+                    const tilt = (k - 1.5) * 0.42 + cPhase * 0.2;
+                    const x0 = Math.cos(a) * rad;
+                    const z0 = Math.sin(a) * rad;
+                    const y0 = (rr(pi, 2) - 0.5) * 0.03 * R;
+                    px = x0;
+                    py = y0 * Math.cos(tilt) - z0 * Math.sin(tilt);
+                    pz = y0 * Math.sin(tilt) + z0 * Math.cos(tilt);
+                    nx = Math.cos(a); ny = 0; nz = Math.sin(a);
+                    break;
                 }
             }
-        }
-    }
 
-    // 2) 6 座大间距三维巡航星团（分处 7.6m / 13.2m / 18.6m 三层反向倾斜轨道，簇间相距 15m~37m）
-    const clusterConfigs: Array<{
-        baseAz: number;
-        orbitR: number;
-        baseY: number;
-        r: number;
-        kind: 'spiral' | 'braidTorus' | 'geodesic';
-        orbitDir: number;
-        slot: number;
-    }> = [
-        { baseAz: 0.42, orbitR: 7.6, baseY: -0.30, r: 1.02, kind: 'spiral', orbitDir: 1, slot: 0 },
-        { baseAz: 0.42 + Math.PI, orbitR: 7.6, baseY: 0.45, r: 1.06, kind: 'braidTorus', orbitDir: 1, slot: 1 },
-        { baseAz: 1.48, orbitR: 13.2, baseY: 0.55, r: 1.20, kind: 'geodesic', orbitDir: -1, slot: 2 },
-        { baseAz: 1.48 + Math.PI, orbitR: 13.2, baseY: -0.45, r: 1.24, kind: 'spiral', orbitDir: -1, slot: 0 },
-        { baseAz: 2.54, orbitR: 18.6, baseY: 0.95, r: 1.36, kind: 'braidTorus', orbitDir: 1, slot: 1 },
-        { baseAz: 2.54 + Math.PI, orbitR: 18.6, baseY: -0.35, r: 1.34, kind: 'geodesic', orbitDir: 1, slot: 2 },
-    ];
-
-    const goldenAngle = Math.PI * (3 - Math.sqrt(5));
-    for (let ci = 0; ci < clusterConfigs.length; ci += 1) {
-        const anc = clusterConfigs[ci]!;
-        const cPhase = seeded01(ci, 313) * Math.PI * 2;
-
-        for (let pi = 0; pi < pointsPerCluster; pi += 1) {
-            let px = 0;
-            let py = 0;
-            let pz = 0;
-            let nx = 0;
-            let ny = 1;
-            let nz = 0;
-
-            if (anc.kind === 'spiral') {
-                // 双旋臂微型星系团
-                const arm = pi & 1;
-                const s = (Math.floor(pi / 2) + 0.5) / (pointsPerCluster / 2);
-                const rArm = Math.pow(s, 0.62) * anc.r;
-                const armAngle = arm * Math.PI + s * 4.25 + (seeded01(pi, 61 + ci) - 0.5) * 0.46;
-                const scatterR = (seeded01(pi, 73 + ci) - 0.5) * 0.22 * anc.r;
-                const scatterY = (seeded01(pi, 89 + ci) - 0.5) * (0.44 - 0.26 * s) * anc.r;
-                const rad = Math.max(0.06, rArm + scatterR);
-                px = Math.cos(armAngle) * rad;
-                pz = Math.sin(armAngle) * rad;
-                py = scatterY + Math.sin(armAngle * 2.0) * 0.14 * rArm;
-                nx = px;
-                ny = py * 1.45 + 0.02;
-                nz = pz;
-            } else if (anc.kind === 'braidTorus') {
-                // 三叶编织镂空星环簇
-                const uRing = (pi / pointsPerCluster) * Math.PI * 2;
-                const strand = pi % 13;
-                const vTube = (strand / 13) * Math.PI * 2 + uRing * 3.0;
-                const majorR = anc.r * (0.74 + 0.11 * Math.sin(uRing * 3.0));
-                const minorR = anc.r * (0.23 + 0.07 * seeded01(pi, 103 + ci));
-                const tubeCos = Math.cos(vTube);
-                const tubeSin = Math.sin(vTube);
-                nx = Math.cos(uRing) * tubeCos;
-                ny = tubeSin;
-                nz = Math.sin(uRing) * tubeCos;
-                px = (majorR + minorR * tubeCos) * Math.cos(uRing);
-                py = minorR * tubeSin + Math.cos(uRing * 3.0) * anc.r * 0.14;
-                pz = (majorR + minorR * tubeCos) * Math.sin(uRing);
-            } else {
-                // 双层镂空斐波那契星云簇（内部通透立体）
-                const yUnit = 1 - ((pi + 0.5) / pointsPerCluster) * 2;
-                const radAtY = Math.sqrt(Math.max(0, 1 - yUnit * yUnit));
-                const theta = pi * goldenAngle;
-                nx = Math.cos(theta) * radAtY;
-                ny = yUnit;
-                nz = Math.sin(theta) * radAtY;
-                const shellScale = (pi % 3 === 0 ? 0.58 : 0.96) + (seeded01(pi, 127 + ci) - 0.5) * 0.12;
-                px = nx * anc.r * shellScale;
-                py = ny * anc.r * shellScale;
-                pz = nz * anc.r * shellScale;
-            }
-
-            const pPhase = cPhase + seeded01(pi, 191 + ci) * 1.4;
             writePoint(
                 px, py, pz,
                 nx, ny, nz,
-                anc.baseAz, anc.orbitR, anc.baseY,
-                anc.r,
-                1,
-                anc.slot,
-                pPhase,
-                ci,
-                anc.orbitDir,
+                0, 0, 0,
+                R, 1, ci % 3,
+                cPhase + rr(pi, 6) * 1.4,
+                ci, mask,
             );
         }
     }
 
-    // 3) 1,120 枚稀疏差速银河环流微尘（大空间螺旋漂流 + 垂直无接缝循环上升，保持深空留白通透）
+    // 稀疏差速银河环流微尘
     for (let mi = 0; mi < moteTotal; mi += 1) {
         const u = radicalInverse(mi + 1, 2);
         const stratum = (mi + 0.5) / moteTotal;
         const rCyl = 4.8 + Math.pow(stratum, 0.68) * 15.6; // 4.8m ~ 20.4m
         const y0 = -10.5 + u * 23.0;                       // -10.5m ~ +12.5m
-        const theta0 = (mi * goldenAngle) % (Math.PI * 2);
+        const theta0 = (mi * goldenAngle) % TAU;
         const flowDir = (mi % 4 === 0) ? -1 : 1;
         const riseSpeed = 0.24 + seeded01(mi, 613) * 0.34;
 
@@ -994,7 +1143,7 @@ const buildCoherentHarmonicParticlesGeometry = (): THREE.BufferGeometry => {
             0.78,
             2,
             mi % 3,
-            seeded01(mi, 907) * Math.PI * 2,
+            seeded01(mi, 907) * TAU,
             flowDir,
             riseSpeed,
         );
@@ -1039,6 +1188,9 @@ const _camPos = new THREE.Vector3();
 const _primCol = new THREE.Color();
 const _accCol = new THREE.Color();
 const _secCol = new THREE.Color();
+const _mutP = new THREE.Color();
+const _mutA = new THREE.Color();
+const _mutS = new THREE.Color();
 
 export const SpatialCloudCrystalEnvironment: React.FC<SpatialCloudCrystalEnvironmentProps> = ({
     theme,
@@ -1070,6 +1222,7 @@ export const SpatialCloudCrystalEnvironment: React.FC<SpatialCloudCrystalEnviron
         beatCounter: createDioramaBeatCounter(),
         cursors: [0, 0, 0],
         spawnCount: 0,
+        lastParticleSpawn: [-100, -100, -100],
     });
 
     const seaRippleSrcArray = useMemo(
@@ -1153,13 +1306,14 @@ export const SpatialCloudCrystalEnvironment: React.FC<SpatialCloudCrystalEnviron
     // 3. 10,000 微粒大间距三维巡航星流群与漫游星团（共享同一 BufferGeometry 的锐核层 + 限幅柔光层）
     const particlesGeom = useMemo(() => buildCoherentHarmonicParticlesGeometry(), []);
     const travelPhaseRef = useRef(0);
+    const pulseClusterArrays = useMemo(() => makePulseClusterUniformArrays(), []);
     const makeParticleUniforms = (isGlowPass: boolean) => ({
         uTime: { value: 0 },
         uTravelPhase: { value: 0 },
         uParticleWeight: { value: 0 },
         uCalmScale: { value: 1 },
         uGlowPass: { value: isGlowPass ? 1.0 : 0.0 },
-        uFlowSpeed: { value: 0.76 },
+        uFlowSpeed: { value: PULSE_PARTICLE_TUNING.flowBase as number },
         uMidSway: { value: 0 },
         uTrebleDetail: { value: 0 },
         uViewportHeight: { value: 1440 },
@@ -1168,6 +1322,9 @@ export const SpatialCloudCrystalEnvironment: React.FC<SpatialCloudCrystalEnviron
         uSecondaryColor: { value: new THREE.Color('#818cf8') },
         uPartRippleSrc: { value: partRippleSrcArray },
         uPartRippleShape: { value: partRippleShapeArray },
+        uClusterA: { value: pulseClusterArrays.a },
+        uClusterB: { value: pulseClusterArrays.b },
+        uClusterBirth: { value: pulseClusterArrays.birth },
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
     const particlesBaseUniforms = useMemo(() => makeParticleUniforms(false), [partRippleShapeArray, partRippleSrcArray]);
@@ -1222,6 +1379,23 @@ export const SpatialCloudCrystalEnvironment: React.FC<SpatialCloudCrystalEnviron
         resolveVibrantVrColor(theme.primaryColor, '#38bdf8', 0.52, 0.56, 0.72, _primCol);
         resolveVibrantVrColor(theme.accentColor || theme.primaryColor, '#22d3ee', 0.62, 0.60, 0.76, _accCol);
         resolveVibrantVrColor(theme.secondaryColor || theme.primaryColor, '#818cf8', 0.48, 0.52, 0.68, _secCol);
+        // muted deep-space particle palette (theme colours at low weight over a restrained space palette)
+        const PT = PULSE_PARTICLE_TUNING;
+        const muted = (theme3: THREE.Color, idx: number, out: THREE.Color): THREE.Color => {
+            out.set(PT.spacePalette[idx % PT.spacePalette.length]!);
+            out.lerp(theme3, PT.themeWeight);
+            out.getHSL(_hsl);
+            out.setHSL(
+                _hsl.h,
+                THREE.MathUtils.clamp(_hsl.s, PT.paletteSat[0], PT.paletteSat[1]),
+                THREE.MathUtils.clamp(_hsl.l, PT.paletteLight[0], PT.paletteLight[1]),
+            );
+            return out;
+        };
+        const hueIdx = Math.abs(Math.round(_primCol.getHex() % 5));
+        muted(_primCol, hueIdx, _mutP);
+        muted(_accCol, hueIdx + 1, _mutA);
+        muted(_secCol, hueIdx + 2, _mutS);
 
         const dSec = (_primCol.r - _secCol.r) ** 2 + (_primCol.g - _secCol.g) ** 2 + (_primCol.b - _secCol.b) ** 2;
         if (dSec < 0.025) {
@@ -1240,9 +1414,9 @@ export const SpatialCloudCrystalEnvironment: React.FC<SpatialCloudCrystalEnviron
         seaUniforms.uSecondaryColor.value.copy(_secCol);
 
         for (const u of [particlesBaseUniforms, particlesGlowUniforms]) {
-            u.uPrimaryColor.value.copy(_primCol);
-            u.uAccentColor.value.copy(_accCol);
-            u.uSecondaryColor.value.copy(_secCol);
+            u.uPrimaryColor.value.copy(_mutP);
+            u.uAccentColor.value.copy(_mutA);
+            u.uSecondaryColor.value.copy(_mutS);
         }
     }, [
         theme.primaryColor,
@@ -1270,6 +1444,9 @@ export const SpatialCloudCrystalEnvironment: React.FC<SpatialCloudCrystalEnviron
 
         rs.spawnCount += 1;
         const n = rs.spawnCount;
+        // FIX(twitch): per-band minimum spacing so a ring-buffer slot is never recycled while its packet is alive
+        const particleSlotFree = nowClock - rs.lastParticleSpawn[bandIndex]! >= 1.35;
+        if (particleSlotFree) rs.lastParticleSpawn[bandIndex] = nowClock;
         const r1 = seeded01(n, 53);
         const r2 = seeded01(n, 97);
         const r3 = seeded01(n, 149);
@@ -1313,6 +1490,7 @@ export const SpatialCloudCrystalEnvironment: React.FC<SpatialCloudCrystalEnviron
         }
 
         // B) 写入律动粒子三维单位球面波源（同时驱动巡航粒子游弋群、漫游星团与银河环流微尘）
+        if (!particleSlotFree) return;
         const theta = r1 * Math.PI * 2;
         const cosP = -0.85 + r2 * 1.70;
         const sinP = Math.sqrt(Math.max(0, 1 - cosP * cosP));
@@ -1324,11 +1502,11 @@ export const SpatialCloudCrystalEnvironment: React.FC<SpatialCloudCrystalEnviron
         );
 
         if (bandIndex === 0) {
-            partRippleShapeArray[globalSlot]!.set(1.38 * gain, 1.05, 0.70, 3.1);
+            partRippleShapeArray[globalSlot]!.set(0.95 * gain, 0.85, 1.15, 1.7);
         } else if (bandIndex === 1) {
-            partRippleShapeArray[globalSlot]!.set(0.88 * gain, 1.68, 0.42, 5.0);
+            partRippleShapeArray[globalSlot]!.set(0.55 * gain, 1.05, 0.95, 2.1);
         } else {
-            partRippleShapeArray[globalSlot]!.set(0.48 * gain, 2.35, 0.26, 6.2);
+            partRippleShapeArray[globalSlot]!.set(0.30 * gain, 1.25, 0.85, 2.5);
         }
     };
 
@@ -1413,12 +1591,23 @@ export const SpatialCloudCrystalEnvironment: React.FC<SpatialCloudCrystalEnviron
         particlesGlowUniforms.uCalmScale.value = nextCalm;
 
         const dampedTreble = THREE.MathUtils.damp(seaUniforms.uTrebleDetail.value, trebleSig.sustained, 4.5, dt);
-        const dampedMidSway = THREE.MathUtils.damp(particlesBaseUniforms.uMidSway.value, midSig.sustained, 3.2, dt);
-        const targetFlow = 0.74 + bassSig.sustained * 0.46 + midSig.sustained * 0.24;
+        // FIX(twitch): particles get their own heavily low-passed + rate-limited treble/mid/flow signals
+        const pTrebleTarget = Math.min(0.6, trebleSig.sustained);
+        const pTreblePrev = particlesBaseUniforms.uTrebleDetail.value;
+        const pTrebleNext = THREE.MathUtils.damp(pTreblePrev, pTrebleTarget, 1.2, dt);
+        const pTrebleLimited = pTreblePrev + THREE.MathUtils.clamp(pTrebleNext - pTreblePrev, -0.35 * dt, 0.35 * dt);
+        const dampedMidSway = THREE.MathUtils.damp(particlesBaseUniforms.uMidSway.value, Math.min(0.7, midSig.sustained), 1.0, dt);
+        const targetFlow = Math.min(
+            PULSE_PARTICLE_TUNING.flowCap,
+            PULSE_PARTICLE_TUNING.flowBase + Math.min(
+                PULSE_PARTICLE_TUNING.flowMusicMax,
+                bassSig.sustained * 0.07 + midSig.sustained * 0.05,
+            ),
+        );
         const dampedFlow = THREE.MathUtils.damp(
             particlesBaseUniforms.uFlowSpeed.value,
             targetFlow,
-            2.6,
+            0.45, // FIX(twitch): heavily smoothed rate (time constant ~2.2 s) so integrated travelPhase has no speed stutter
             dt,
         );
         if (timeStep > 0) {
@@ -1431,7 +1620,7 @@ export const SpatialCloudCrystalEnvironment: React.FC<SpatialCloudCrystalEnviron
         const vpH = Math.max(720, state.size.height * state.gl.getPixelRatio());
         for (const pu of [particlesBaseUniforms, particlesGlowUniforms]) {
             pu.uTravelPhase.value = travelPhaseRef.current;
-            pu.uTrebleDetail.value = dampedTreble;
+            pu.uTrebleDetail.value = pTrebleLimited;
             pu.uMidSway.value = dampedMidSway;
             pu.uFlowSpeed.value = dampedFlow;
             pu.uViewportHeight.value = vpH;
@@ -1524,6 +1713,7 @@ export const SpatialCloudCrystalEnvironment: React.FC<SpatialCloudCrystalEnviron
                 renderOrder={-85}
                 frustumCulled={false}
             />
+            <SpatialPulseShowpieces active={vrBackgroundMode === 'pulse-particles'} paused={paused} staticMode={staticMode} calmTarget={visualizerMode === 'still' ? 0.58 : calmDim ? 0.74 : 1.0} audioPower={audioPower} audioBands={audioBands} anchorRef={anchorOriginRef} colors={{ primary: _primCol, accent: _accCol, secondary: _secCol }} />
         </group>
     );
 };

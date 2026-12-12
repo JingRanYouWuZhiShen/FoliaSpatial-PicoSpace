@@ -98,6 +98,7 @@ export interface DioramaNeighborLinesInput {
     aspect: number;
     lyricsFontScale: number;
     damped: DampedThemeColors;
+    maxLineWidthUnits?: number;
 }
 
 /**
@@ -106,7 +107,7 @@ export interface DioramaNeighborLinesInput {
  * exact 3D oriented-rectangle Near-Camera Fade so even wide/tilted lines vanish cleanly before the lens.
  */
 export const updateDioramaNeighborLines = ({
-    visibleLines, globalIndex, transitionOutgoingIndex, meshes, materials, rasters, camPos, fov, aspect, lyricsFontScale, damped,
+    visibleLines, globalIndex, transitionOutgoingIndex, meshes, materials, rasters, camPos, fov, aspect, lyricsFontScale, damped, maxLineWidthUnits,
 }: DioramaNeighborLinesInput) => {
     visibleLines.forEach(({ index, placement, isOutgoing }) => {
         if (index === globalIndex) return;
@@ -116,7 +117,10 @@ export const updateDioramaNeighborLines = ({
         if (!mesh || !mat || !raster) return;
         const worldPerPx = LINE_FONT_SIZE / raster.fontPx;
         const worldWidth = raster.advancePx * worldPerPx;
-        const fit = resolveFrameFitScale(worldWidth, DIORAMA_HERO_DISTANCE, fov, aspect) * placement.scale * lyricsFontScale;
+        let fit = resolveFrameFitScale(worldWidth, DIORAMA_HERO_DISTANCE, fov, aspect) * placement.scale * lyricsFontScale;
+        if (maxLineWidthUnits !== undefined && worldWidth * fit > maxLineWidthUnits) {
+            fit = Math.max(0.12, maxLineWidthUnits / worldWidth);
+        }
         mesh.scale.setScalar(fit);
         const halfWidth = (raster.canvasWidthPx * worldPerPx * fit) * 0.5;
         const halfHeight = (raster.canvasHeightPx * worldPerPx * fit) * 0.5;
@@ -214,7 +218,10 @@ export const updateDioramaActiveUnits = ({
         const unitHalfH = (placed ? placed.height * 0.5 : 0.25) * fitScale;
         const dx = Math.max(0, Math.abs(_camInLineFrame.x - unitCenterX) - unitHalfW);
         const dy = Math.max(0, Math.abs(_camInLineFrame.y - unitCenterY) - unitHalfH);
-        const unitDist = Math.hypot(dx, dy, _camInLineFrame.z);
+        const signedZ = _camInLineFrame.z;
+        const unitDist = signedZ <= 0.15
+            ? 0
+            : Math.min(Math.hypot(dx, dy, signedZ), signedZ * 1.15);
 
         const unitLife = resolveTextLife(unitDist);
         const unitGlowLife = resolveGlowLife(unitDist);
@@ -224,8 +231,8 @@ export const updateDioramaActiveUnits = ({
         const span = Math.max(unit.endTime - unit.startTime, 0.001);
         const sungMix = sung ? 1 : isCurrent ? clamp01((now - unit.startTime) / span) : 0;
 
-        // Softened attack (6.0 vs 14) prevents instantaneous additive flash spikes when entering a word/beat.
-        lightVals[i] = stepEnvelope(lightVals[i], isCurrent ? 1 : 0, 6.0, 3.8, delta);
+        // Softened attack (4.5) prevents instantaneous additive flash spikes when entering a word/beat.
+        lightVals[i] = stepEnvelope(lightVals[i], isCurrent ? 1 : 0, 4.5, 3.6, delta);
 
         const gradientEnergy = resolveGradientEnergy(now, unit) * gradientStrength;
 

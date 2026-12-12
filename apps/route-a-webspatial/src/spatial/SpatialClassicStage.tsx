@@ -37,6 +37,7 @@ import {
     type SpatialGlowWordDescriptor,
 } from './SpatialGlowWord3D';
 import { SpatialSubtitleOverlay3D } from './SpatialSubtitleOverlay3D';
+import { resolveLineHandoffTime, useLineDeckTransition } from './useLineDeckTransition';
 
 // src/spatial/SpatialClassicStage.tsx
 // 「流光 (classic)」原味 3D 舞台（A/B 双层叠化词块对象池 + 舞台高中低跳位与混乱级单字纵跳 + 三维透视翻转 + 无重影三通道贴图）：
@@ -83,32 +84,6 @@ interface PreparedClassicStageData {
     isChorus: boolean;
 }
 
-interface ClassicDeckState {
-    mode: 'idle' | 'active' | 'exiting';
-    stageData: PreparedClassicStageData | null;
-    entryAge: number;
-    exitAge: number;
-    exitDur: number;
-    exitStartOpacity: number;
-    exitStartScale: number;
-    exitStartBlur: number;
-    exitTargetScale: number;
-    lastScale: number;
-}
-
-const createEmptyClassicDeck = (): ClassicDeckState => ({
-    mode: 'idle',
-    stageData: null,
-    entryAge: 0,
-    exitAge: 0,
-    exitDur: 0.30,
-    exitStartOpacity: 0,
-    exitStartScale: 1,
-    exitStartBlur: 0,
-    exitTargetScale: 1.10,
-    lastScale: 1,
-});
-
 export interface SpatialClassicStageProps {
     visualizerProps: VisualizerSharedProps;
 }
@@ -140,6 +115,7 @@ export const SpatialClassicStage: React.FC<SpatialClassicStageProps> = ({
     const {
         activeLine,
         recentCompletedLine,
+        upcomingLine,
         nextLines,
     } = useVisualizerRuntime({
         currentTime,
@@ -421,7 +397,8 @@ export const SpatialClassicStage: React.FC<SpatialClassicStageProps> = ({
 
     // 预热下一句所有词块贴图
     useEffect(() => {
-        const next = nextLines[0];
+        // 预光栅化 N+1：切句帧只命中缓存，不再现场建贴图
+        const next = nextLines[0] ?? upcomingLine;
         if (!showText || !next) return;
         const fontStack = resolveThemeFontStack(theme);
         const fontWeight = resolveThemeFontWeight(theme, 700);
@@ -441,7 +418,7 @@ export const SpatialClassicStage: React.FC<SpatialClassicStageProps> = ({
                 padPx,
             });
         });
-    }, [showText, nextLines, theme, lyricsFontScale, resolvedTuning.useLegacyLayout, rasterCache]);
+    }, [showText, nextLines, upcomingLine, theme, lyricsFontScale, resolvedTuning.useLegacyLayout, rasterCache]);
 
     const waitingRaster = useMemo(() => {
         if (!showText || activeLine) return null;
@@ -464,78 +441,27 @@ export const SpatialClassicStage: React.FC<SpatialClassicStageProps> = ({
         });
     }, [showText, activeLine, theme, lyricsFontScale, t, rasterCache]);
 
-    // A/B 双层叠化池状态与引用
+    // A/B 双层等功率叠化（共享状态机，见 useLineDeckTransition.ts）
     const floatContainerRef = useRef<THREE.Group>(null);
     const deckGroupRefs = useRef<Array<THREE.Group | null>>([null, null]);
-    const deckLineOpacity0Ref = useRef(0);
-    const deckLineOpacity1Ref = useRef(0);
-    const deckLineBlur0Ref = useRef(0);
-    const deckLineBlur1Ref = useRef(0);
-    const deckStatesRef = useRef<[ClassicDeckState, ClassicDeckState]>([
-        createEmptyClassicDeck(),
-        createEmptyClassicDeck(),
-    ]);
-    const activeDeckIdxRef = useRef<0 | 1>(0);
-    const prevTimeRef = useRef<number | null>(null);
+    const deckCtl = useLineDeckTransition<PreparedClassicStageData>();
     const floatClockRef = useRef(0);
 
     const targetStage = showText ? preparedStage : null;
-    const curActiveIdx = activeDeckIdxRef.current;
-    const curActiveDeck = deckStatesRef.current[curActiveIdx];
-    const nextKey = targetStage?.lineKey ?? '';
-    const curKey = curActiveDeck.mode === 'active' ? (curActiveDeck.stageData?.lineKey ?? '') : '';
+    deckCtl.sync(targetStage, showText);
 
-    if (nextKey !== curKey) {
-        const curOpRef = curActiveIdx === 0 ? deckLineOpacity0Ref : deckLineOpacity1Ref;
-        const curBlurRef = curActiveIdx === 0 ? deckLineBlur0Ref : deckLineBlur1Ref;
-        let writeIdx: 0 | 1 = curActiveIdx;
-
-        if (curActiveDeck.mode === 'active' && curActiveDeck.stageData && curOpRef.current > 0.03) {
-            const transMode = curActiveDeck.stageData.renderProfile?.lineTransitionMode ?? 'normal';
-            if (transMode === 'none') {
-                curActiveDeck.mode = 'idle';
-                curActiveDeck.stageData = null;
-            } else {
-                const isFast = transMode === 'fast';
-                curActiveDeck.mode = 'exiting';
-                curActiveDeck.exitAge = 0;
-                curActiveDeck.exitDur = isFast ? 0.16 : 0.30;
-                curActiveDeck.exitStartOpacity = curOpRef.current;
-                curActiveDeck.exitStartScale = curActiveDeck.lastScale;
-                curActiveDeck.exitStartBlur = curBlurRef.current;
-                curActiveDeck.exitTargetScale = !showText ? curActiveDeck.lastScale : (isFast ? 1.04 : 1.10);
-                writeIdx = (1 - curActiveIdx) as 0 | 1;
-                activeDeckIdxRef.current = writeIdx;
-            }
-        }
-
-        const nextDeck = deckStatesRef.current[writeIdx];
-        const nextOpRef = writeIdx === 0 ? deckLineOpacity0Ref : deckLineOpacity1Ref;
-        const nextBlurRef = writeIdx === 0 ? deckLineBlur0Ref : deckLineBlur1Ref;
-
-        if (targetStage) {
-            const transMode = targetStage.renderProfile?.lineTransitionMode ?? 'normal';
-            nextDeck.mode = 'active';
-            nextDeck.stageData = targetStage;
-            nextDeck.entryAge = 0;
-            nextDeck.lastScale = transMode === 'none' ? 1 : transMode === 'fast' ? 0.96 : 0.90;
-            nextOpRef.current = transMode === 'none' ? 1 : transMode === 'fast' ? 0.35 : 0;
-            nextBlurRef.current = transMode === 'none' ? 0 : transMode === 'fast' ? 4.0 : 8.5;
-        } else {
-            nextDeck.mode = 'idle';
-            nextDeck.stageData = null;
-            nextOpRef.current = 0;
-            nextBlurRef.current = 0;
-        }
-    }
+    const handoffNextLine = nextLines[0] ?? upcomingLine;
+    const handoffAt = useMemo(
+        () => (activeLine ? resolveLineHandoffTime(activeLine, handoffNextLine, getLineRenderEndTime(activeLine)) : Number.POSITIVE_INFINITY),
+        [activeLine, handoffNextLine],
+    );
+    deckCtl.setHandoff(preparedStage?.lineKey ?? '', handoffAt);
 
     useFrame((state, rawDelta) => {
-        rasterCache.pumpPrewarm(state.gl, 1.35);
-
         const dt = Math.min(Math.max(rawDelta, 1 / 240), 0.05);
         const now = currentTime.get();
-        const isSeekJump = prevTimeRef.current !== null && Math.abs(now - prevTimeRef.current) > 1.35;
-        prevTimeRef.current = now;
+        rasterCache.pumpPrewarm(state.gl, deckCtl.prewarmBudgetMs(now));
+        deckCtl.beginFrame(now, paused, showText);
 
         if (!paused) {
             floatClockRef.current += dt;
@@ -555,7 +481,8 @@ export const SpatialClassicStage: React.FC<SpatialClassicStageProps> = ({
             const wave = Math.sin(phase);
             const yPx = (wave >= 0 ? -wave * cfg.dist : -wave * cfg.dist * 0.45) * mult;
             floatYM = -yPx * STAGE_PX_TO_METER;
-            floatScale = 1 + Math.sin(phase) * 0.008 * mult;
+            // 对齐 2D 关键帧：上浮 +1% / 下沉 -0.5%
+            floatScale = 1 + (wave >= 0 ? wave * 0.01 : wave * 0.005) * mult;
         }
 
         if (floatContainerRef.current) {
@@ -564,84 +491,31 @@ export const SpatialClassicStage: React.FC<SpatialClassicStageProps> = ({
         }
 
         for (const deckIdx of [0, 1] as const) {
-            const deck = deckStatesRef.current[deckIdx];
             const deckGrp = deckGroupRefs.current[deckIdx];
-            const opRef = deckIdx === 0 ? deckLineOpacity0Ref : deckLineOpacity1Ref;
-            const blurRef = deckIdx === 0 ? deckLineBlur0Ref : deckLineBlur1Ref;
             if (!deckGrp) continue;
-
-            if (isSeekJump && deck.mode === 'exiting') {
-                deck.mode = 'idle';
-                deck.stageData = null;
-            }
-
-            if (deck.mode === 'idle' || !deck.stageData || !deck.stageData.renderProfile) {
+            const stageData = deckCtl.decks[deckIdx].stageData;
+            const visible = deckCtl.step(deckIdx, dt);
+            if (!visible || !stageData) {
                 deckGrp.visible = false;
-                opRef.current = 0;
-                blurRef.current = 0;
                 continue;
             }
-
-            const stageData = deck.stageData;
-            let deckScale = 1;
-            let deckZ = 0;
-
-            if (deck.mode === 'exiting') {
-                deck.exitAge += dt;
-                const p = clampRange(deck.exitAge / Math.max(0.08, deck.exitDur), 0, 1);
-                const ease = 1 - Math.pow(1 - p, 3);
-                opRef.current = deck.exitStartOpacity * (1 - ease);
-                deckScale = deck.exitStartScale + (deck.exitTargetScale - deck.exitStartScale) * ease;
-                blurRef.current = Math.max(deck.exitStartBlur, 8.5 * ease);
-                deckZ = -0.12 * ease;
-
-                if (p >= 0.995 || opRef.current <= 0.004) {
-                    deck.mode = 'idle';
-                    deck.stageData = null;
-                    opRef.current = 0;
-                    deckGrp.visible = false;
-                    continue;
-                }
-            } else {
-                deck.entryAge += dt;
-                const transMode = stageData.renderProfile?.lineTransitionMode ?? 'normal';
-                if (transMode === 'none') {
-                    opRef.current = 1;
-                    deckScale = 1;
-                    blurRef.current = 0;
-                } else if (transMode === 'fast') {
-                    const p = clampRange(deck.entryAge / 0.16, 0, 1);
-                    const ease = 1 - (1 - p) * (1 - p);
-                    opRef.current = 0.35 + 0.65 * ease;
-                    deckScale = 0.96 + 0.04 * ease;
-                    blurRef.current = 4.0 * (1 - ease);
-                } else {
-                    const p = clampRange(deck.entryAge / 0.30, 0, 1);
-                    const ease = 1 - Math.pow(1 - p, 3);
-                    opRef.current = ease;
-                    deckScale = 0.90 + 0.10 * ease;
-                    blurRef.current = 8.5 * (1 - ease);
-                }
-                deck.lastScale = deckScale;
-            }
-
             deckGrp.visible = true;
-            deckGrp.position.set(0, stageData.alignOffsetYM, deckZ);
-            deckGrp.scale.setScalar(deckScale);
+            deckGrp.position.set(0, stageData.alignOffsetYM, deckCtl.pose.z);
+            deckGrp.scale.setScalar(deckCtl.pose.scale);
         }
     });
 
-    const deck0Stage = deckStatesRef.current[0].mode !== 'idle' ? deckStatesRef.current[0].stageData : null;
-    const deck1Stage = deckStatesRef.current[1].mode !== 'idle' ? deckStatesRef.current[1].stageData : null;
+    const deck0Stage = deckCtl.decks[0].mode !== 'idle' ? deckCtl.decks[0].stageData : null;
+    const deck1Stage = deckCtl.decks[1].mode !== 'idle' ? deckCtl.decks[1].stageData : null;
 
     return (
         <group>
             <group ref={floatContainerRef} position={[0, STAGE_CENTER_Y, STAGE_Z]}>
                 {([0, 1] as const).map(deckIdx => {
                     const deckStage = deckIdx === 0 ? deck0Stage : deck1Stage;
-                    const deckMode = deckStatesRef.current[deckIdx].mode;
-                    const opRef = deckIdx === 0 ? deckLineOpacity0Ref : deckLineOpacity1Ref;
-                    const blurRef = deckIdx === 0 ? deckLineBlur0Ref : deckLineBlur1Ref;
+                    const deckMode = deckCtl.decks[deckIdx].mode;
+                    const opRef = deckCtl.opacity[deckIdx];
+                    const blurRef = deckCtl.blur[deckIdx];
 
                     return (
                         <group

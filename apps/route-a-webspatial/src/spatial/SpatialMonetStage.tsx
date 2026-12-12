@@ -29,6 +29,14 @@ import { getOriginalCoverUrl } from '../utils/coverUrl';
 import { SpatialInteractiveMesh } from './SpatialXrInputSystem';
 import { usePicoSpatialStore } from './usePicoSpatialStore';
 import { loadCorsSafeImage } from './spatialCoverLoader';
+import {
+    MONET_DECOR_COUNT,
+    buildMonetDecorSlots,
+    loadMonetDecorIcons,
+    monetIntroProgress,
+    rasterMonetIconTexture,
+    updateMonetDecorSprite,
+} from './spatialMonetDecor';
 import { RASTER_DPI_SCALE, STAGE_PX_TO_METER } from './spatialLyricRaster';
 
 // src/spatial/SpatialMonetStage.tsx
@@ -411,6 +419,7 @@ uniform sampler2D uTexA;
 uniform sampler2D uTexB;
 uniform float uBlend;
 uniform float uAspect;
+uniform float uIntro;
 uniform float uCornerRadius;
 uniform vec3 uTintColor;
 uniform float uHasCover;
@@ -435,7 +444,7 @@ void main() {
         artCol = mix(uTintColor * 0.16, uTintColor * 0.38, grad);
     }
 
-    gl_FragColor = vec4(artCol, edgeAlpha);
+    gl_FragColor = vec4(artCol, edgeAlpha * uIntro);
     #include <colorspace_fragment>
 }
 `;
@@ -446,6 +455,7 @@ precision highp float;
 varying vec2 vUv;
 
 uniform float uAspect;
+uniform float uIntro;
 uniform float uCornerRadius;
 
 float sdRoundBox(vec2 p, vec2 b, float r) {
@@ -459,7 +469,7 @@ void main() {
     float d = sdRoundBox(p, halfSize, uCornerRadius);
     float shadowA = (1.0 - smoothstep(-0.02, 0.14, d)) * 0.42;
     if (shadowA <= 0.003) discard;
-    gl_FragColor = vec4(vec3(0.01, 0.012, 0.02), shadowA);
+    gl_FragColor = vec4(vec3(0.01, 0.012, 0.02), shadowA * uIntro);
 }
 `;
 
@@ -473,6 +483,7 @@ uniform sampler2D uTexB;
 uniform float uBlend;
 uniform float uTime;
 uniform float uBass;
+uniform float uIntro;
 uniform vec3 uPrimaryColor;
 uniform vec3 uAccentColor;
 uniform float uHasCover;
@@ -521,7 +532,7 @@ void main() {
     waterCol += mix(uPrimaryColor, vec3(0.92, 0.96, 1.0), 0.55) * (glintLine * 0.14);
 
     float outAlpha = clamp(0.42 * patchMask, 0.0, 0.46);
-    gl_FragColor = vec4(waterCol, outAlpha);
+    gl_FragColor = vec4(waterCol, outAlpha * uIntro);
     #include <colorspace_fragment>
 }
 `;
@@ -706,12 +717,6 @@ export const SpatialMonetStage: React.FC<SpatialMonetStageProps> = ({
         ctx.fillText(artistLabel, anchorX, 18);
 
         const lineX = mirrored ? wPx - 22 : 22;
-        const vGrad = ctx.createLinearGradient(0, 32, 0, 58);
-        vGrad.addColorStop(0, primary);
-        vGrad.addColorStop(1, 'rgba(255,255,255,0)');
-        ctx.fillStyle = vGrad;
-        ctx.globalAlpha = 0.68;
-        ctx.fillRect(lineX, 32, 1.6, 26);
 
         const titleText = songTitle?.trim() || 'Folia · Monet';
         const titleFontSpec = `700 35px ${mainFontStack}`;
@@ -724,6 +729,14 @@ export const SpatialMonetStage: React.FC<SpatialMonetStageProps> = ({
             ctx.fillText(l.text, anchorX, 82 + i * 40);
         });
 
+        ctx.restore();
+        const tex = new THREE.CanvasTexture(canvas);
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.minFilter = THREE.LinearFilter;
+        tex.magFilter = THREE.LinearFilter;
+        tex.generateMipmaps = false;
+
+        // 描述行单独一张贴图（对应 2D 的描述 pop 入场）
         const subY = 82 + titleLines.length * 40 + 4;
         const metaParts: string[] = [];
         if (songAlbum?.trim()) metaParts.push(songAlbum.trim());
@@ -731,23 +744,35 @@ export const SpatialMonetStage: React.FC<SpatialMonetStageProps> = ({
             const desc = monetTuning.customDescription?.trim() || theme.description?.trim();
             if (desc) metaParts.push(desc);
         }
+        let metaTex: THREE.CanvasTexture | null = null;
         if (metaParts.length > 0 && subY <= hPx - 12) {
-            ctx.font = `500 15px ${transFontStack}`;
-            ctx.fillStyle = secondary || accent;
-            ctx.globalAlpha = 0.58;
-            ctx.fillText(metaParts.join('  ·  ').slice(0, 56), anchorX, subY);
+            const mCanvas = document.createElement('canvas');
+            mCanvas.width = canvas.width;
+            mCanvas.height = canvas.height;
+            const mctx = mCanvas.getContext('2d')!;
+            mctx.scale(dpi, dpi);
+            mctx.textAlign = mirrored ? 'right' : 'left';
+            mctx.textBaseline = 'middle';
+            mctx.font = `500 15px ${transFontStack}`;
+            mctx.fillStyle = secondary || accent;
+            mctx.globalAlpha = 0.58;
+            mctx.fillText(metaParts.join('  ·  ').slice(0, 56), anchorX, subY);
+            metaTex = new THREE.CanvasTexture(mCanvas);
+            metaTex.colorSpace = THREE.SRGBColorSpace;
+            metaTex.minFilter = THREE.LinearFilter;
+            metaTex.magFilter = THREE.LinearFilter;
+            metaTex.generateMipmaps = false;
         }
 
-        ctx.restore();
-        const tex = new THREE.CanvasTexture(canvas);
-        tex.colorSpace = THREE.SRGBColorSpace;
-        tex.minFilter = THREE.LinearFilter;
-        tex.magFilter = THREE.LinearFilter;
-        tex.generateMipmaps = false;
         return {
             texture: tex,
+            metaTexture: metaTex,
             widthM: wPx * STAGE_PX_TO_METER,
             heightM: hPx * STAGE_PX_TO_METER,
+            ruleX: (lineX + 0.8 - wPx / 2) * STAGE_PX_TO_METER,
+            ruleY: (hPx / 2 - 45) * STAGE_PX_TO_METER,
+            ruleW: 1.6 * STAGE_PX_TO_METER,
+            ruleH: 26 * STAGE_PX_TO_METER,
         };
     }, [
         songArtist,
@@ -766,7 +791,28 @@ export const SpatialMonetStage: React.FC<SpatialMonetStageProps> = ({
 
     useEffect(() => () => {
         headerEntry.texture.dispose();
+        headerEntry.metaTexture?.dispose();
     }, [headerEntry]);
+
+    // 标题左侧竖线：白色渐隐纹理，颜色由材质（主题主色）染色
+    const ruleTex = useMemo(() => {
+        const c = document.createElement('canvas');
+        c.width = 4;
+        c.height = 64;
+        const g = c.getContext('2d')!;
+        const grad = g.createLinearGradient(0, 0, 0, 64);
+        grad.addColorStop(0, 'rgba(255,255,255,1)');
+        grad.addColorStop(1, 'rgba(255,255,255,0)');
+        g.fillStyle = grad;
+        g.fillRect(0, 0, 4, 64);
+        const t = new THREE.CanvasTexture(c);
+        t.colorSpace = THREE.SRGBColorSpace;
+        t.generateMipmaps = false;
+        t.minFilter = THREE.LinearFilter;
+        t.magFilter = THREE.LinearFilter;
+        return t;
+    }, []);
+    useEffect(() => () => ruleTex.dispose(), [ruleTex]);
 
     // ------------------------------------------------------------------------
     // B. 7 槽位固定歌词池与 LRU 贴图缓存
@@ -928,6 +974,9 @@ export const SpatialMonetStage: React.FC<SpatialMonetStageProps> = ({
         return t;
     }, []);
 
+    // 页面入场：封面侧滑时三层材质共享的整体透明度
+    const portraitIntroUniform = useMemo(() => ({ value: 0 }), []);
+
     const coverUniforms = useMemo(() => ({
         uTexA: { value: fallbackCoverTex as THREE.Texture },
         uTexB: { value: fallbackCoverTex as THREE.Texture },
@@ -936,12 +985,14 @@ export const SpatialMonetStage: React.FC<SpatialMonetStageProps> = ({
         uCornerRadius: { value: coverCornerR / coverH },
         uTintColor: { value: new THREE.Color('#38bdf8') },
         uHasCover: { value: 0 },
-    }), [fallbackCoverTex, coverW, coverH, coverCornerR]);
+        uIntro: portraitIntroUniform,
+    }), [fallbackCoverTex, coverW, coverH, coverCornerR, portraitIntroUniform]);
 
     const shadowUniforms = useMemo(() => ({
+        uIntro: portraitIntroUniform,
         uAspect: { value: coverW / coverH },
         uCornerRadius: { value: coverCornerR / coverH },
-    }), [coverW, coverH, coverCornerR]);
+    }), [coverW, coverH, coverCornerR, portraitIntroUniform]);
 
     const waterUniforms = useMemo(() => ({
         uTexA: { value: fallbackCoverTex as THREE.Texture },
@@ -952,7 +1003,8 @@ export const SpatialMonetStage: React.FC<SpatialMonetStageProps> = ({
         uPrimaryColor: { value: new THREE.Color('#38bdf8') },
         uAccentColor: { value: new THREE.Color('#818cf8') },
         uHasCover: { value: 0 },
-    }), [fallbackCoverTex]);
+        uIntro: portraitIntroUniform,
+    }), [fallbackCoverTex, portraitIntroUniform]);
 
     useEffect(() => {
         coverUniforms.uAspect.value = coverW / coverH;
@@ -1126,20 +1178,78 @@ export const SpatialMonetStage: React.FC<SpatialMonetStageProps> = ({
     }), []);
     const lineCurveObj = useMemo(() => new THREE.Line(lineCurveGeom, lineCurveMat), [lineCurveGeom, lineCurveMat]);
 
-    const decorParticles = useMemo(() => Array.from({ length: 8 }, (_, i) => ({
-        id: i,
-        baseX: (((i * 137 + 29) % 100) / 100 - 0.5) * 3.1,
-        baseY: (((i * 193 + 17) % 100) / 100 - 0.42) * 1.45,
-        baseZ: -2.85 - (i % 4) * 0.16,
-        size: 0.020 + (i % 3) * 0.010,
-        phase: i * 1.37,
-        speed: 0.22 + (i % 4) * 0.07,
+    // 装饰：主题 lyricsIcons → 纹理精灵（10 槽池，无图标主题不渲染）
+    const decorIconsKey = (theme.lyricsIcons ?? []).filter(Boolean).join(',');
+    const decorSlots = useMemo(
+        () => buildMonetDecorSlots(decorIconsKey ? decorIconsKey.split(',') : []),
+        [decorIconsKey],
+    );
+    const [decorIconsVersion, setDecorIconsVersion] = useState(0);
+    useEffect(() => {
+        if (!decorIconsKey) return undefined;
+        let alive = true;
+        void loadMonetDecorIcons(decorIconsKey.split(',')).then(() => {
+            if (alive) setDecorIconsVersion(v => v + 1);
+        });
+        return () => { alive = false; };
+    }, [decorIconsKey]);
+    const decorTextures = useMemo(() => {
+        void decorIconsVersion;
+        const byName = new Map<string, THREE.CanvasTexture | null>();
+        return decorSlots.map(s => {
+            if (!byName.has(s.iconName)) byName.set(s.iconName, rasterMonetIconTexture(s.iconName));
+            return byName.get(s.iconName) ?? null;
+        });
+    }, [decorSlots, decorIconsVersion]);
+    useEffect(() => () => {
+        new Set(decorTextures).forEach(tex => tex?.dispose());
+    }, [decorTextures]);
+    const decorMaterials = useMemo(() => Array.from({ length: MONET_DECOR_COUNT }, () => new THREE.MeshBasicMaterial({
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        toneMapped: false,
     })), []);
+    useEffect(() => () => decorMaterials.forEach(m => m.dispose()), [decorMaterials]);
+    const decorMeshRefs = useRef<Array<THREE.Mesh | null>>(Array.from({ length: MONET_DECOR_COUNT }, () => null));
+    const decorColor = useMemo(() => {
+        const c = new THREE.Color();
+        try {
+            c.set(theme.secondaryColor || theme.primaryColor || '#94a3b8');
+        } catch {
+            c.set('#94a3b8');
+        }
+        return c;
+    }, [theme.secondaryColor, theme.primaryColor]);
+    const decorHasSlots = decorSlots.length > 0;
+    useEffect(() => {
+        decorMaterials.forEach((mat, i) => {
+            const tex = decorTextures[i] ?? null;
+            if (mat.map !== tex) {
+                mat.map = tex;
+                mat.needsUpdate = true;
+            }
+            mat.color.copy(decorColor);
+            const mesh = decorMeshRefs.current[i];
+            if (mesh) {
+                const s = decorSlots[i];
+                mesh.visible = !!s && !!tex;
+                if (s) mesh.scale.set(s.sizeM, s.sizeM, 1);
+            }
+        });
+    }, [decorMaterials, decorTextures, decorColor, decorSlots, showText, decorHasSlots]);
+
     const decorGroupRef = useRef<THREE.Group>(null);
     const rightSlabFloatRef = useRef<THREE.Group>(null);
+    const portraitIntroGroupRef = useRef<THREE.Group>(null);
     const headerMeshRef = useRef<THREE.Mesh>(null);
     const headerMatRef = useRef<THREE.MeshBasicMaterial>(null);
+    const metaMeshRef = useRef<THREE.Mesh>(null);
+    const metaMatRef = useRef<THREE.MeshBasicMaterial>(null);
+    const ruleMeshRef = useRef<THREE.Mesh>(null);
+    const ruleMatRef = useRef<THREE.MeshBasicMaterial>(null);
     const headerIntroAgeRef = useRef(0);
+    const pageIntroAgeRef = useRef(0);
 
     useEffect(() => {
         headerIntroAgeRef.current = 0;
@@ -1202,11 +1312,37 @@ export const SpatialMonetStage: React.FC<SpatialMonetStageProps> = ({
             rightSlabFloatRef.current.rotation.z = Math.sin(t * (isChaotic ? omega * 0.85 : 0.40) + 0.8) * (isChaotic ? 0.021 : 0.004);
         }
 
+        headerIntroAgeRef.current = Math.min(4, headerIntroAgeRef.current + dt);
+        pageIntroAgeRef.current = Math.min(6, pageIntroAgeRef.current + dt);
         if (headerMeshRef.current && headerMatRef.current) {
-            headerIntroAgeRef.current = Math.min(0.85, headerIntroAgeRef.current + dt);
-            const hp = staticMode ? 1 : 1 - Math.pow(1 - headerIntroAgeRef.current / 0.85, 3);
-            headerMeshRef.current.position.y = HEADER_CENTER_Y - (1 - hp) * 0.026;
-            headerMatRef.current.opacity = hp;
+            const ha = headerIntroAgeRef.current;
+            // 2D: 标题 x±40 滑入 (0.3s/1.3s)、竖线 scaleY 生长 (0.5s/1.5s)、描述 pop (0.95s/1.0s)、封面 (0.25s/1.6s)
+            const tp = staticMode ? 1 : monetIntroProgress(ha, 0.3, 1.3);
+            headerMeshRef.current.position.x = -(1 - tp) * 0.055 * side;
+            headerMeshRef.current.position.y = HEADER_CENTER_Y;
+            headerMatRef.current.opacity = tp;
+            if (ruleMeshRef.current && ruleMatRef.current) {
+                const rp = staticMode ? 1 : monetIntroProgress(ha, 0.5, 1.5);
+                ruleMeshRef.current.scale.y = Math.max(0.0001, headerEntry.ruleH * rp);
+                ruleMatRef.current.opacity = 0.68 * rp;
+            }
+            if (metaMeshRef.current && metaMatRef.current) {
+                const mp = staticMode ? 1 : monetIntroProgress(ha, 0.95, 1.0);
+                metaMeshRef.current.position.y = HEADER_CENTER_Y - (1 - mp) * 0.014;
+                metaMatRef.current.opacity = mp;
+            }
+        }
+        {
+            const pa = pageIntroAgeRef.current;
+            const pp = staticMode ? 1 : monetIntroProgress(pa, 0.25, 1.6);
+            portraitIntroUniform.value = pp;
+            if (portraitIntroGroupRef.current) {
+                const g = portraitIntroGroupRef.current;
+                g.position.x = (1 - pp) * 0.075 * side;
+                const sc = 0.95 + 0.05 * pp;
+                g.scale.set(sc, sc, 1);
+                g.rotation.z = -(1 - pp) * side * 0.0175;
+            }
         }
 
         // 1. 更新 7 槽位歌词池
@@ -1402,18 +1538,14 @@ export const SpatialMonetStage: React.FC<SpatialMonetStageProps> = ({
             }
         }
 
-        if (decorGroupRef.current && !staticMode) {
+        if (decorGroupRef.current) {
             const t = waterUniforms.uTime.value;
-            decorGroupRef.current.children.forEach((child, idx) => {
-                const p = decorParticles[idx];
-                if (!p) return;
-                child.position.set(
-                    p.baseX + Math.sin(t * p.speed + p.phase) * 0.08,
-                    p.baseY + Math.cos(t * p.speed * 0.8 + p.phase) * 0.06,
-                    p.baseZ,
-                );
-                child.rotation.z = t * 0.18 * (idx % 2 === 0 ? 1 : -1) + p.phase;
-            });
+            const n = Math.min(decorSlots.length, MONET_DECOR_COUNT);
+            for (let i = 0; i < n; i++) {
+                const mesh = decorMeshRefs.current[i];
+                if (!mesh || !mesh.visible) continue;
+                updateMonetDecorSprite(mesh, decorMaterials[i]!, decorSlots[i]!, t, pageIntroAgeRef.current, staticMode);
+            }
         }
     });
 
@@ -1428,19 +1560,18 @@ export const SpatialMonetStage: React.FC<SpatialMonetStageProps> = ({
 
     return (
         <group name="spatial-monet-stage">
-            {showText && (
+            {showText && decorHasSlots && (
                 <group ref={decorGroupRef}>
-                    {decorParticles.map(p => (
-                        <mesh key={p.id} position={[p.baseX, p.baseY, p.baseZ]}>
-                            <ringGeometry args={[p.size * 0.72, p.size, p.id % 2 === 0 ? 6 : 4]} />
-                            <meshBasicMaterial
-                                color={theme.secondaryColor || theme.primaryColor || '#94a3b8'}
-                                transparent
-                                opacity={0.07}
-                                depthWrite={false}
-                                side={THREE.DoubleSide}
-                            />
-                        </mesh>
+                    {Array.from({ length: MONET_DECOR_COUNT }, (_, i) => (
+                        <mesh
+                            key={i}
+                            ref={(el) => { decorMeshRefs.current[i] = el; }}
+                            position={[0, 0, -2.85 - (i % 4) * 0.16]}
+                            geometry={sharedUnitPlane}
+                            material={decorMaterials[i]}
+                            visible={false}
+                            renderOrder={-1}
+                        />
                     ))}
                 </group>
             )}
@@ -1465,6 +1596,41 @@ export const SpatialMonetStage: React.FC<SpatialMonetStageProps> = ({
                             toneMapped={false}
                         />
                     </mesh>
+
+                    <mesh
+                        ref={ruleMeshRef}
+                        position={[headerEntry.ruleX, HEADER_CENTER_Y + headerEntry.ruleY, 0.02]}
+                        geometry={sharedUnitPlane}
+                        scale={[headerEntry.ruleW, headerEntry.ruleH, 1]}
+                    >
+                        <meshBasicMaterial
+                            ref={ruleMatRef}
+                            map={ruleTex}
+                            color={theme.primaryColor || '#f8fafc'}
+                            transparent
+                            opacity={0}
+                            depthWrite={false}
+                            toneMapped={false}
+                        />
+                    </mesh>
+
+                    {headerEntry.metaTexture && (
+                        <mesh
+                            ref={metaMeshRef}
+                            position={[0, HEADER_CENTER_Y, 0.02]}
+                            geometry={sharedUnitPlane}
+                            scale={[headerEntry.widthM, headerEntry.heightM, 1]}
+                        >
+                            <meshBasicMaterial
+                                ref={metaMatRef}
+                                map={headerEntry.metaTexture}
+                                transparent
+                                opacity={0}
+                                depthWrite={false}
+                                toneMapped={false}
+                            />
+                        </mesh>
+                    )}
 
                     <mesh
                         ref={chorusAuraRef}
@@ -1525,6 +1691,7 @@ export const SpatialMonetStage: React.FC<SpatialMonetStageProps> = ({
                     position={[rightWingPosX, RIGHT_WING_Y, RIGHT_WING_Z]}
                     rotation={[0, rightWingYaw, 0]}
                 >
+                    <group ref={portraitIntroGroupRef}>
                     <group ref={rightSlabFloatRef}>
                         {/* 背面柔和暗场环境阴影（营造自然三维空间悬浮感，无任何外溢亮边框） */}
                         <mesh
@@ -1550,6 +1717,7 @@ export const SpatialMonetStage: React.FC<SpatialMonetStageProps> = ({
                         material={waterPatchMat}
                         renderOrder={14}
                     />
+                    </group>
                 </group>
             )}
         </group>

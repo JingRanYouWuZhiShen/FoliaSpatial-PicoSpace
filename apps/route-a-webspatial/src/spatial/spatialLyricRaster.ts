@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { layoutWithLines, prepareWithSegments } from '@chenglou/pretext';
 import { splitLyricGraphemes } from '../utils/lyrics/graphemeTiming';
+import { buildGlowBudgetGlslDefines } from './spatialGlowBudget';
 
 // src/spatial/spatialLyricRaster.ts
 // VR 3D 歌词无重影三通道文字光栅缓存、空闲帧分片预热队列与单次采样着色器：
@@ -617,17 +618,20 @@ export const createSpatialSoftGlowBarTexture = (): THREE.CanvasTexture => {
 
 const SPATIAL_TEXT_VERTEX_SHADER = /* glsl */ `
 varying vec2 vUv;
+varying float vViewDist;
 
 void main() {
     vUv = uv;
+    vViewDist = length((modelViewMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz);
     gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
 }
 `;
 
 const SPATIAL_TEXT_FRAGMENT_SHADER = /* glsl */ `
 precision highp float;
-
+${buildGlowBudgetGlslDefines()}
 varying vec2 vUv;
+varying float vViewDist;
 
 uniform sampler2D uMap;
 uniform vec2 uTexSize;
@@ -642,6 +646,7 @@ uniform vec3 uGlowColor;
 uniform vec3 uGlowCoreColor;
 uniform float uGlowStrength;
 uniform float uGlowRadiusPx;
+uniform float uGlyphHeightPx; // 0 = 未提供，回退参考字高
 uniform float uCoreStrength;
 uniform float uSweepCenterU;
 uniform float uSweepHalfWidthU;
@@ -678,14 +683,23 @@ void main() {
             sweepMask = 0.18 + 0.82 * litMask;
         }
 
-        float radiusScale = clamp(uGlowRadiusPx / 28.0, 0.25, 1.35);
-        float effGlow = uGlowStrength * sweepMask * radiusScale;
+        // 半径按字高比例 + 观看距离归一化：远处略增、近处略减，使视觉发光尺寸稳定
+        float glyphH = uGlyphHeightPx > 1.0 ? uGlyphHeightPx : GLOW_REF_GLYPH_H;
+        float radiusProp = (uGlowRadiusPx / glyphH) * (GLOW_REF_GLYPH_H / GLOW_REF_RADIUS);
+        float distNorm = clamp(vViewDist / GLOW_REF_DIST, GLOW_DIST_MIN, GLOW_DIST_MAX);
+        float radiusScale = clamp(radiusProp * distNorm, 0.25, 1.35);
+        float cappedStrength = min(uGlowStrength, GLOW_PEAK_CAP);
+        float effGlow = cappedStrength * sweepMask * radiusScale;
         if (effGlow > 0.003) {
             // 利用 G (紧贴字缘柔光) 与 B (宽幅扩散柔光) 连续组合出内外双层光晕，100% 零离散重影
-            float rawHalo = clamp(mask.b * 0.92 + mask.g * 0.28, 0.0, 1.0);
+            float rawHalo = clamp(mask.b * GLOW_OUTER + mask.g * GLOW_INNER, 0.0, 1.0);
             float coreMix = clamp(mask.g * uCoreStrength, 0.0, 1.0);
+            float haloLuma = dot(uGlowColor, vec3(0.299, 0.587, 0.114));
+            coreMix *= 1.0 - 0.7 * smoothstep(GLOW_CORE_KNEE, 1.0, max(haloLuma, effGlow));
             haloRgb = mix(uGlowColor, uGlowCoreColor, coreMix);
-            haloAlpha = clamp(rawHalo * effGlow, 0.0, 1.0);
+            float a = rawHalo * effGlow;
+            a = (1.0 - exp(-GLOW_SOFT_K * a)) / (1.0 - exp(-GLOW_SOFT_K));
+            haloAlpha = clamp(a, 0.0, GLOW_ALPHA_MAX);
         }
     }
 
@@ -716,6 +730,7 @@ export interface SpatialTextMaterialUniforms {
     uGlowCoreColor: THREE.IUniform<THREE.Color>;
     uGlowStrength: THREE.IUniform<number>;
     uGlowRadiusPx: THREE.IUniform<number>;
+    uGlyphHeightPx: THREE.IUniform<number>;
     uCoreStrength: THREE.IUniform<number>;
     uSweepCenterU: THREE.IUniform<number>;
     uSweepHalfWidthU: THREE.IUniform<number>;
@@ -736,6 +751,7 @@ export const createSpatialTextMaterial = (): THREE.ShaderMaterial => {
         uGlowCoreColor: { value: new THREE.Color('#ffffff') },
         uGlowStrength: { value: 0 },
         uGlowRadiusPx: { value: 0 },
+        uGlyphHeightPx: { value: 0 },
         uCoreStrength: { value: 0 },
         uSweepCenterU: { value: -1 },
         uSweepHalfWidthU: { value: 0.25 },

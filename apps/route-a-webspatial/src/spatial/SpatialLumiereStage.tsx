@@ -76,6 +76,10 @@ const Z_PROTRACTOR = -3.02;
 
 const MAX_GLYPH_POOL = 128;
 const GLYPH_POOL_INDICES = Array.from({ length: MAX_GLYPH_POOL }, (_, i) => i);
+// 逐字四角星闪：固定池，无每帧分配
+const STAR_FLASH_POOL = 32;
+const STAR_FLASH_INDICES = Array.from({ length: STAR_FLASH_POOL }, (_, i) => i);
+const STAR_FLASH_MAX_ALPHA = 0.5;
 const MOTE_COUNT = 160;
 const TRAIL_SEGMENTS = 36;
 const SINGLE_ROW_MIN_FIT = 0.80;
@@ -917,6 +921,7 @@ const _litBodyCol = new THREE.Color();
 const _unlitBodyCol = new THREE.Color();
 const _glowTintCol = new THREE.Color();
 const _kwCol = new THREE.Color();
+const _starWhite = new THREE.Color(1, 1, 1);
 
 export interface SpatialLumiereStageProps {
     visualizerProps: VisualizerSharedProps;
@@ -1129,6 +1134,8 @@ export const SpatialLumiereStage: React.FC<SpatialLumiereStageProps> = ({
         return segs;
     }, [protractorData.geom, protractorMat]);
 
+    const starFlashMeshRefs = useRef<Array<THREE.Mesh | null>>([]);
+    const starFlashMatRefs = useRef<Array<THREE.MeshBasicMaterial | null>>([]);
     const sparkleRef = useRef<THREE.Mesh>(null);
     const sparkleMatRef = useRef<THREE.MeshBasicMaterial>(null);
     const spotRef = useRef<THREE.Mesh>(null);
@@ -1543,6 +1550,8 @@ export const SpatialLumiereStage: React.FC<SpatialLumiereStageProps> = ({
         // 更新中央 3D 刻字窗口池：「散落漂浮 -> 旋飞聚拢成词 -> 受光点亮 -> 唱后松动上升」
         // --------------------------------------------------------------------
         let poolCursor = 0;
+        let starCursor = 0;
+        const starEnabled = !paused && !staticMode;
         let sparkleTarget: { x: number; y: number; z: number; alpha: number; color: THREE.Color } | null = null;
         let spotGoalX = 0;
         let spotGoalY = STAGE_CENTER_Y;
@@ -1762,6 +1771,46 @@ export const SpatialLumiereStage: React.FC<SpatialLumiereStageProps> = ({
                     spotWeightSum += spotDistT;
                 }
 
+                // 逐字四角星闪（对齐 2D flashEnvelope：smoothstep 起 0.15s，之后指数衰减）
+                if (starEnabled && starCursor < STAR_FLASH_POOL && charFlightT > 0.7 && songSec > tk.startTime) {
+                    let fStart = tk.startTime;
+                    let fAttack = 0.15;
+                    let fDecay = 0.45;
+                    let fracX = 0;
+                    if (useWordInternalSweep) {
+                        const n = Math.max(2, tk.graphemeCount);
+                        const per = singSpan / n;
+                        const idx = Math.min(n - 1, Math.floor(singProg * n));
+                        fStart = tk.startTime + idx * per;
+                        fAttack = Math.min(0.15, Math.max(0.04, per * 0.4));
+                        fDecay = Math.min(0.45, Math.max(0.12, per * 1.2));
+                        fracX = (activeCharFracU - 0.5) * wM;
+                    }
+                    const fAge = songSec - fStart;
+                    const fl = fAge <= 0 ? 0 : fAge < fAttack
+                        ? (fAge / fAttack) * (fAge / fAttack) * (3 - 2 * (fAge / fAttack))
+                        : Math.exp(-(fAge - fAttack) / fDecay);
+                    const sMesh = starFlashMeshRefs.current[starCursor];
+                    const sMat = starFlashMatRefs.current[starCursor];
+                    const sAlpha = Math.min(STAR_FLASH_MAX_ALPHA, fl * 0.42) * gatherFadeIn;
+                    if (sMesh && sMat && sAlpha > 0.01) {
+                        const glyphH = tk.rasterHero.textHeightPx * STAGE_PX_TO_METER * tk.wordScale * fitScale;
+                        const sSize = Math.min(0.11, Math.max(0.02, glyphH * 0.85)) * (0.8 + 0.5 * fl);
+                        const ph = tk.floatPhase;
+                        sMesh.visible = true;
+                        sMesh.position.set(
+                            gx + fracX + Math.sin(ph * 2.3) * glyphH * 0.22,
+                            gy + glyphH * (0.22 + 0.12 * Math.cos(ph * 1.7)),
+                            gz + 0.014,
+                        );
+                        sMesh.rotation.z = ph * 0.5 + (1 - fl) * 0.5;
+                        sMesh.scale.set(sSize, sSize, 1);
+                        sMat.color.copy(tk.keywordColor ? _kwCol : _glowTintCol).lerp(_starWhite, 0.22);
+                        sMat.opacity = sAlpha;
+                        starCursor += 1;
+                    }
+                }
+
                 const isCurrentlySinging = songSec >= tk.startTime - 0.02 && songSec <= tk.endTime + 0.18;
                 if (charFlightT > 0.7 && isCurrentlySinging) {
                     const env = useWordInternalSweep
@@ -1781,6 +1830,11 @@ export const SpatialLumiereStage: React.FC<SpatialLumiereStageProps> = ({
                     }
                 }
             }
+        }
+
+        for (let si = starCursor; si < STAR_FLASH_POOL; si += 1) {
+            const sm = starFlashMeshRefs.current[si];
+            if (sm && sm.visible) sm.visible = false;
         }
 
         // 更新追字暖金柔光雾斑 (spot)
@@ -2102,6 +2156,27 @@ export const SpatialLumiereStage: React.FC<SpatialLumiereStageProps> = ({
                     material={glyphMaterials[slotIdx]}
                     visible={false}
                 />
+            ))}
+
+            {STAR_FLASH_INDICES.map(i => (
+                <mesh
+                    key={`starflash-${i}`}
+                    ref={(el) => { starFlashMeshRefs.current[i] = el; }}
+                    geometry={sharedPlaneGeom}
+                    visible={false}
+                    renderOrder={43}
+                    raycast={() => null}
+                >
+                    <meshBasicMaterial
+                        ref={(el) => { starFlashMatRefs.current[i] = el; }}
+                        map={starTex}
+                        transparent
+                        opacity={0}
+                        depthWrite={false}
+                        blending={THREE.AdditiveBlending}
+                        toneMapped={false}
+                    />
+                </mesh>
             ))}
 
             <mesh

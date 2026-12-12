@@ -402,11 +402,28 @@ uniform float uIsFocal;
 uniform float uMainBottomNorm;
 uniform float uFeatherU;
 uniform float uChorusGlow;
+uniform vec2 uGlowTexel;
 uniform vec4 uRowSweepU;
 uniform vec4 uRowBotNorm;
 
 void main() {
     vec4 texel = texture2D(uMap, vUv);
+    // 副歌柔光：焦点句字形周围 8 点环采样的低成本模糊辉光（VR 下刻意克制）
+    if (uChorusGlow > 0.001 && uIsFocal > 0.5 && 1.0 - vUv.y <= uMainBottomNorm) {
+        float g = 0.0;
+        for (int i = 0; i < 8; i++) {
+            float a = float(i) * 0.7853982;
+            vec2 d = vec2(cos(a), sin(a));
+            g += texture2D(uMap, vUv + d * uGlowTexel).a + texture2D(uMap, vUv + d * uGlowTexel * 2.2).a;
+        }
+        g = clamp(g * 0.0625, 0.0, 1.0) * clamp(uChorusGlow, 0.0, 1.5) * 0.22;
+        if (texel.a < 0.004) {
+            if (g < 0.004) discard;
+            gl_FragColor = vec4(uAccentColor, g * uCardOpacity);
+            #include <colorspace_fragment>
+            return;
+        }
+    }
     if (texel.a < 0.004) discard;
 
     float yFromTop = 1.0 - vUv.y;
@@ -459,6 +476,7 @@ export interface SpatialPendoloCardMaterialUniforms {
     uMainBottomNorm: THREE.IUniform<number>;
     uFeatherU: THREE.IUniform<number>;
     uChorusGlow: THREE.IUniform<number>;
+    uGlowTexel: THREE.IUniform<THREE.Vector2>;
     uRowSweepU: THREE.IUniform<THREE.Vector4>;
     uRowBotNorm: THREE.IUniform<THREE.Vector4>;
 }
@@ -473,6 +491,7 @@ export const createSpatialPendoloCardMaterial = (): THREE.ShaderMaterial => {
         uMainBottomNorm: { value: 1 },
         uFeatherU: { value: 0.022 },
         uChorusGlow: { value: 0 },
+        uGlowTexel: { value: new THREE.Vector2(0.004, 0.01) },
         uRowSweepU: { value: new THREE.Vector4(0, 0, 0, 0) },
         uRowBotNorm: { value: new THREE.Vector4(1, 1, 1, 1) },
     };

@@ -300,12 +300,12 @@ void main() {
     float localCamDist = distance(worldPosition, cameraPosition) / modelScale;
     float life = resolveLife(localCamDist);
 
-    float layerBase = mix(0.56, 0.36, isFar);
+    float layerBase = mix(0.50, 0.32, isFar);
     float formed = smoothstep(0.0, 0.45, uFormation);
-    float glowNearGuard = smoothstep(${(DIORAMA_SHAPE_DISSOLVE_END + 0.8).toFixed(1)}, ${(DIORAMA_SHAPE_DISSOLVE_START + 1.2).toFixed(1)}, localCamDist);
+    float glowNearGuard = smoothstep(${(DIORAMA_SHAPE_DISSOLVE_END + 1.2).toFixed(1)}, ${(DIORAMA_SHAPE_DISSOLVE_START + 2.2).toFixed(1)}, localCamDist);
     vAlpha = formed * (uGlowPass > 0.5
-        ? life * glowNearGuard * smoothstep(0.12, 0.85, d) * 0.56
-        : life * min(0.88, layerBase + d * 0.2));
+        ? life * life * glowNearGuard * smoothstep(0.14, 0.85, d) * 0.42
+        : life * min(0.80, layerBase + d * 0.16));
 
     // Hardware clip-space cull for zero-alpha points (~85% of glow-pass vertices & ~40% of distance-culled points):
     // eliminates mobile tile-binner overhead and fragment-shader discard stalls on Adreno 740.
@@ -326,11 +326,13 @@ void main() {
         return;
     }
 
-    // Fine, translucent star-point sizing tailored for PICO Space Pro high-PPD Micro-OLED displays.
-    float glowScale = mix(1.0, 1.6 + uGlow * 0.85, uGlowPass);
-    float sizeWorld = (uSizeBase + (pow(d, 3.0) + detail * 0.25) * uSizeGain) * glowScale;
+    // Fine, translucent star-point sizing tailored for PICO Space Pro high-PPD Micro-OLED displays,
+    // shrinking gracefully on near-camera pass-through so particles never bloom into face-filling discs.
+    float nearSizeGuard = mix(0.45, 1.0, smoothstep(${DIORAMA_SHAPE_DISSOLVE_END.toFixed(1)}, ${(DIORAMA_SHAPE_DISSOLVE_START + 1.4).toFixed(1)}, localCamDist));
+    float glowScale = mix(1.0, 1.45 + uGlow * 0.65, uGlowPass);
+    float sizeWorld = (uSizeBase + (pow(d, 3.0) + detail * 0.22) * uSizeGain) * glowScale * nearSizeGuard;
     float projected = sizeWorld * uViewportHeight * projectionMatrix[1][1] * 0.5 / (-mvPosition.z);
-    gl_PointSize = clamp(projected, mix(1.0, 1.4, uGlowPass), mix(12.0, 24.0, uGlowPass));
+    gl_PointSize = clamp(projected, mix(1.0, 1.3, uGlowPass), mix(8.5, 16.0, uGlowPass));
     gl_Position = projectionMatrix * mvPosition;
 
     // Palette drift through primary/accent/secondary; reaching points re-tint toward the hot accent without
@@ -375,10 +377,10 @@ void main() {
 
     if (uGlowPass > 0.5) {
         // Additive soft halo: strictly capped so overlapping crests never stack into a white flash in VR.
-        float halo = pow(clamp(1.0 - radius * 2.0, 0.0, 1.0), 1.9);
-        float alpha = min(0.22, halo * vAlpha * uGlow * 0.26);
+        float halo = pow(clamp(1.0 - radius * 2.0, 0.0, 1.0), 2.05);
+        float alpha = min(0.14, halo * vAlpha * uGlow * 0.20);
         if (alpha < 0.003) discard;
-        gl_FragColor = vec4(dioramaLinearToSRGB(min(vColor * (0.95 + uGlow * 0.12), vec3(0.92))), alpha);
+        gl_FragColor = vec4(dioramaLinearToSRGB(min(vColor * (0.88 + uGlow * 0.08), vec3(0.78))), alpha);
         return;
     }
 

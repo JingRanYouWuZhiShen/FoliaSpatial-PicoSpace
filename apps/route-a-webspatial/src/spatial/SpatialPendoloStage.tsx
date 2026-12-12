@@ -504,6 +504,15 @@ export const SpatialPendoloStage: React.FC<SpatialPendoloStageProps> = ({
         tiltImpulseY: 0,
         tiltVelX: 0,
         tiltVelY: 0,
+        swellAmp: 0,
+        swellPhase: 0,
+        shakeAmp: 0,
+        shakePhase: 0,
+        shakeDirX: 1,
+        shakeDirY: 0,
+        chorusEnv: 0,
+        chorusTarget: 0,
+        chorusScale: 1,
     });
     const dialCenterXCurrentRef = useRef<number | null>(null);
     const breathClockRef = useRef(0);
@@ -616,6 +625,20 @@ export const SpatialPendoloStage: React.FC<SpatialPendoloStageProps> = ({
                     if (kick > 0) {
                         const scaledKick = kick * drumStrength;
                         fx.axialPulse = Math.max(fx.axialPulse, Math.min(1.2, scaledKick));
+                        // 整体呼吸膨胀（2D 为 3.5%，VR 降为约 1.6%）
+                        if (scaledKick * 0.016 > fx.swellAmp) fx.swellPhase = 0;
+                        fx.swellAmp = Math.max(fx.swellAmp, Math.min(1.2, scaledKick) * 0.016);
+                        // 重底鼓：整体阻尼微位移抖动（≤1.2cm，短促）
+                        if (kick >= 0.6) {
+                            const shakeIn = Math.min(1, scaledKick);
+                            if (shakeIn > fx.shakeAmp) {
+                                const sa = nowSec * 53.1;
+                                fx.shakeDirX = Math.cos(sa);
+                                fx.shakeDirY = Math.sin(sa) * 0.6;
+                                fx.shakePhase = 0;
+                                fx.shakeAmp = shakeIn;
+                            }
+                        }
                         if (kick >= 0.35) {
                             fx.shockProgress = 0;
                             fx.shockStrength = Math.min(1, scaledKick);
@@ -636,6 +659,22 @@ export const SpatialPendoloStage: React.FC<SpatialPendoloStageProps> = ({
 
         // 衰减与陀螺弹簧恢复
         fx.axialPulse *= Math.exp(-dt * 9.5);
+        fx.swellAmp *= Math.exp(-dt * 8.5);
+        fx.swellPhase += dt * TAU * 6;
+        fx.shakeAmp *= Math.exp(-dt * 15);
+        fx.shakePhase += dt * TAU * 17;
+        if (fx.swellAmp < 1e-4) fx.swellAmp = 0;
+        if (fx.shakeAmp < 1e-3) fx.shakeAmp = 0;
+        // 副歌进入/退出缓动（2D: 0.3–0.52s ease，从 0.96 缩放淡入）
+        {
+            const chorusRate = fx.chorusTarget > fx.chorusEnv ? 1 / 0.42 : 1 / 0.3;
+            const stepE = dt * chorusRate;
+            fx.chorusEnv = fx.chorusTarget > fx.chorusEnv
+                ? Math.min(fx.chorusTarget, fx.chorusEnv + stepE)
+                : Math.max(fx.chorusTarget, fx.chorusEnv - stepE);
+            fx.chorusScale = fx.chorusEnv * fx.chorusEnv * (3 - 2 * fx.chorusEnv);
+        }
+        fx.chorusTarget = 0;
         fx.jewelFlare *= Math.exp(-dt * 11.0);
         fx.dialGlow *= Math.exp(-dt * 8.5);
         if (fx.shockProgress < 1) {
@@ -685,6 +724,13 @@ export const SpatialPendoloStage: React.FC<SpatialPendoloStageProps> = ({
                 dialY + floatY,
                 STAGE_DISTANCE_Z + fx.axialPulse * 0.04,
             );
+            if (fx.shakeAmp > 0) {
+                const sh = fx.shakeAmp * Math.cos(fx.shakePhase) * 0.012;
+                rootAssemblyRef.current.position.x += fx.shakeDirX * sh;
+                rootAssemblyRef.current.position.y += fx.shakeDirY * sh;
+            }
+            const swell = fx.swellAmp * (0.65 + 0.35 * Math.cos(fx.swellPhase));
+            rootAssemblyRef.current.scale.setScalar(1 + swell);
             rootAssemblyRef.current.rotation.set(
                 naturalBasePitch + userPitch + breathPitch + fx.tiltImpulseX,
                 naturalInwardYaw + userYaw + breathYaw + fx.tiltImpulseY,
@@ -855,9 +901,19 @@ export const SpatialPendoloStage: React.FC<SpatialPendoloStageProps> = ({
             const cardScale = isActive
                 ? tuning.activeScale
                 : Math.max(0.72, 1 - distLines * 0.075);
+            let chorusCardMul = 1;
 
-            const worldW = raster.logicalWidthPx * PX_TO_METER * cardScale;
-            const worldH = raster.logicalHeightPx * PX_TO_METER * cardScale;
+            const chorusPres = resolvePendoloChorusPresentation(
+                line.isChorus,
+                isActive && item.lineIndex === currentLineIndex && !isInstrumental,
+                motionProfile,
+            );
+            if (chorusPres.isActive) {
+                fx.chorusTarget = 1;
+                chorusCardMul = 1 + (chorusPres.haloScale - 1) * fx.chorusScale;
+            }
+            const worldW = raster.logicalWidthPx * PX_TO_METER * cardScale * chorusCardMul;
+            const worldH = raster.logicalHeightPx * PX_TO_METER * cardScale * chorusCardMul;
 
             // 锚点沿 3D 擒纵外弧旋转，并在 Z 轴随圆弧向后弯曲，焦点句与春分焦点箭头同层并向前浮凸 +3.8cm
             const anchorX = sideSign * lyricRingRadiusM * Math.cos(theta);
@@ -891,12 +947,8 @@ export const SpatialPendoloStage: React.FC<SpatialPendoloStageProps> = ({
             u.uMainBottomNorm.value = raster.mainBottomNorm;
             u.uFeatherU.value = Math.min(0.045, Math.max(0.012, 12 / Math.max(120, raster.logicalWidthPx)));
 
-            const chorusPres = resolvePendoloChorusPresentation(
-                line.isChorus,
-                isActive && item.lineIndex === currentLineIndex && !isInstrumental,
-                motionProfile,
-            );
-            u.uChorusGlow.value = chorusPres.isActive ? chorusPres.glowMultiplier : 0;
+            u.uChorusGlow.value = chorusPres.isActive ? chorusPres.glowMultiplier * fx.chorusScale * 0.8 : 0;
+            u.uGlowTexel.value.set(3 / Math.max(64, raster.logicalWidthPx), 3 / Math.max(32, raster.logicalHeightPx));
 
             if (isActive && !isInstrumental) {
                 const rows = raster.rows;
@@ -917,9 +969,10 @@ export const SpatialPendoloStage: React.FC<SpatialPendoloStageProps> = ({
                     focalWorldX = anchorX + (hubView ? 0 : sideSign * worldW * 0.5);
                     focalWorldY = anchorY + (hubView ? worldH * 0.5 : 0);
                     focalWorldZ = arcDepthZ - 0.012;
-                    focalWorldW = worldW * 1.32;
-                    focalWorldH = worldH * 1.65;
-                    focalChorusOpacity = chorusPres.haloOpacity * 0.42 * cardOpacity;
+                    const haloIn = 0.96 + 0.04 * fx.chorusScale;
+                    focalWorldW = worldW * 1.32 * haloIn;
+                    focalWorldH = worldH * 1.65 * haloIn;
+                    focalChorusOpacity = chorusPres.haloOpacity * 0.42 * cardOpacity * fx.chorusScale;
                 }
             }
         }

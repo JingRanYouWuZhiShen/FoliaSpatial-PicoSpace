@@ -57,17 +57,17 @@ export const MIN_FIT_SCALE = 0.28;
 export const DEG_TO_RAD = Math.PI / 180;
 // Fog band: far enough to keep the hero line and its formation crisp, near enough that the +3 line
 // and its set-piece are born inside the haze (the lifecycle fade and the fog work together).
-export const FOG_NEAR = 12;
-export const FOG_FAR = 30;
+export const FOG_NEAR = 16;
+export const FOG_FAR = 44;
 // Text-specific near-dissolve band (Near-Camera Fade): generously ahead of the lens so passing or
-// 6DoF-approached 3D lyrics smoothly decay to 0 via smoothstep well before crossing the camera or
-// entering the VR near-eye comfort limit (< 1.38m in XR), while keeping hero reading (~4.58+) 100% crisp.
-export const TEXT_DISSOLVE_START = 3.85;
-export const TEXT_DISSOLVE_END = 2.25;
+// 6DoF-approached 3D lyrics smoothly decay to 0 via cubic smoothstep well before crossing the camera or
+// entering the VR near-eye comfort limit (< 1.8m in XR), while keeping hero reading (~5.0+) 100% crisp.
+export const TEXT_DISSOLVE_START = 4.6;
+export const TEXT_DISSOLVE_END = 2.9;
 // Dual-pass additive glow & soul near-dissolve band: starts and finishes fading EARLIER than the base
-// strokes so additive luminance completely extinguishes before the glyph enters mid-dissolve.
-export const GLOW_DISSOLVE_START = 4.35;
-export const GLOW_DISSOLVE_END = 2.75;
+// strokes so additive luminance completely extinguishes before the glyph enters mid-dissolve (zero white flash).
+export const GLOW_DISSOLVE_START = 4.9;
+export const GLOW_DISSOLVE_END = 3.4;
 // Far end of the text lifecycle - the half that was missing. Sits entirely PAST the fog's far plane, so
 // it can never dim a line the scene actually means to show (a mounted neighbour tops out around 24-30
 // units even in the widest shot); it exists to guarantee a line reaches true zero rather than merely
@@ -76,8 +76,8 @@ export const GLOW_DISSOLVE_END = 2.75;
 // (rather than over the empty shell background) reads as a ghost line that is not in this scene. A song
 // change parks the previous corridor TRANSITION_DISTANCE (46) away while its last lines stay mounted as
 // the new song's index-adjacent trail, so that is the normal path, not a corner case.
-export const TEXT_FADE_IN_START = 32;
-export const TEXT_FADE_IN_END = 40;
+export const TEXT_FADE_IN_START = 40;
+export const TEXT_FADE_IN_END = 54;
 // How quickly the damped theme colours chase their targets (per-second rate for the exp smoothing).
 // Deliberately gentle (~1.5s to settle) so on a song change the palette eases over roughly the same span
 // the outgoing scene takes to recede into the fog - the departing elements don't visibly snap to the new
@@ -89,14 +89,14 @@ export const COLOR_DAMP_RATE = 1.2;
 export const ACTIVE_LINE_OPACITY = 0.9;
 export const UNSUNG_UNIT_OPACITY = 0.48;
 // Ceiling for the glow plane's additive opacity (compressed to prevent Micro-OLED white blowout).
-export const UNIT_GLOW_MAX_OPACITY = 0.46;
+export const UNIT_GLOW_MAX_OPACITY = 0.30;
 // 灵魂出窍跟唱: an additive GHOST copy of the sung glyph (the crisp base raster, not the blurred
 // glow). Compressed ceiling prevents double-additive white hot-spots when stacked with the glow layer.
-export const SOUL_MAX_OPACITY = 0.34;
+export const SOUL_MAX_OPACITY = 0.22;
 // Combined additive opacity budget across glow + soul layers on the same glyph unit:
-export const MAX_UNIT_ADDITIVE_OPACITY = 0.5;
+export const MAX_UNIT_ADDITIVE_OPACITY = 0.34;
 // Soft ramp-in duration (seconds) for additive glow/soul at a new line's start to eliminate cut flashes:
-export const LINE_ENTRY_GLOW_RAMP_SECONDS = 0.22;
+export const LINE_ENTRY_GLOW_RAMP_SECONDS = 0.38;
 export const SOUL_ACTIVE_LIFT_EM = 0.06;
 export const SOUL_DETACH_LIFT_EM = 0.5;
 export const SOUL_ACTIVE_SWELL = 0.1;

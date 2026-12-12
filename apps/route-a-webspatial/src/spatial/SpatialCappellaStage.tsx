@@ -160,6 +160,46 @@ void main() {
 }
 `;
 
+// 激活气泡柔和投影：SDF 圆角矩形外侧高斯近似衰减，仅外部发光（气泡内部由气泡自身覆盖，避免深色底上出现黑盒）
+const CAPPELLA_SOFT_SHADOW_FRAG = /* glsl */ `
+precision highp float;
+varying vec2 vUv;
+
+uniform vec2 uQuadPx;   // 整个阴影 quad 的像素尺寸
+uniform vec2 uBoxPx;    // 气泡本体像素尺寸
+uniform vec2 uOffsetPx; // 阴影相对气泡的偏移（y 向下为负）
+uniform vec4 uRadiiPx;
+uniform vec3 uColor;
+uniform float uAlpha;
+uniform float uSigmaPx;
+
+float sdRoundedBox(vec2 p, vec2 b, vec4 r) {
+    r.xy = (p.x > 0.0) ? r.xy : r.zw;
+    r.x  = (p.y > 0.0) ? r.x  : r.y;
+    vec2 q = abs(p) - b + r.x;
+    return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r.x;
+}
+
+void main() {
+    if (uAlpha <= 0.003) discard;
+    vec2 p = (vUv - 0.5) * uQuadPx - uOffsetPx;
+    vec2 halfBox = uBoxPx * 0.5;
+    vec4 maxR = min(uRadiiPx, vec4(min(halfBox.x, halfBox.y)));
+    float d = sdRoundedBox(p, halfBox, maxR);
+    float t = d / max(1.0, uSigmaPx);
+    float a = exp(-max(t + 0.35, 0.0) * max(t + 0.35, 0.0) * 2.2);
+    // \u6c14\u6ce1\u5185\u90e8\u5927\u5e45\u51cf\u5f31\uff0c\u907f\u514d\u900f\u8fc7\u78e8\u7802\u73bb\u7483\u770b\u5230\u9ed1\u76d2
+    a *= 0.3 + 0.7 * smoothstep(-14.0, 2.0, d);
+    // quad 边缘淡出，保证无硬边
+    vec2 e = min(vUv, 1.0 - vUv) * uQuadPx;
+    a *= smoothstep(0.0, uSigmaPx * 0.8, min(e.x, e.y));
+    float outA = a * uAlpha;
+    if (outA <= 0.002) discard;
+    gl_FragColor = vec4(uColor, outA);
+    #include <colorspace_fragment>
+}
+`;
+
 // 圆形歌手头像着色器（支持图片/九宫格封面 UV 裁切/双色渐变 + 1px 柔白圆环描边）
 const CAPPELLA_AVATAR_FRAG = /* glsl */ `
 precision highp float;
@@ -667,28 +707,38 @@ const updateStreamingTextBuffer = (
 };
 
 /** 解析高通透偏深色黑色系聊天框配色 */
+const SCRATCH_PRIM = new THREE.Color();
+const SCRATCH_SEC = new THREE.Color();
+const SCRATCH_ACC = new THREE.Color();
+const SCRATCH_WHITE = new THREE.Color('#ffffff');
+const BUBBLE_STATE_TWEEN_SEC = 0.2;
+const SHADOW_QUAD_PAD_PX = 56;
+const SHADOW_OFFSET_Y_PX = -18;
+const SHADOW_SIGMA_PX = 22;
+const bubbleBgAlphaOut = { bgAlpha: 0, borderAlpha: 0 };
+
 const resolveDarkTranslucentBubbleColors = (
     message: CappellaMessage,
-    isActive: boolean,
+    activeT: number,
     theme: Theme,
     outBg: THREE.Color,
     outBorder: THREE.Color,
     outText: THREE.Color,
 ): { bgAlpha: number; borderAlpha: number } => {
-    const prim = new THREE.Color(theme.primaryColor || '#f1f5f9');
-    const sec = new THREE.Color(theme.secondaryColor || '#94a3b8');
-    const acc = new THREE.Color(theme.accentColor || theme.primaryColor || '#38bdf8');
-    const white = new THREE.Color('#ffffff');
+    const prim = SCRATCH_PRIM.set(theme.primaryColor || '#f1f5f9');
+    const sec = SCRATCH_SEC.set(theme.secondaryColor || '#94a3b8');
+    const acc = SCRATCH_ACC.set(theme.accentColor || theme.primaryColor || '#38bdf8');
+    const white = SCRATCH_WHITE;
+    const out = bubbleBgAlphaOut;
 
     if (message.side === 'right') {
         // 右侧主声部：深炭黑微染主题暗调 + 高通透半透明 (active 0.36 / passed 0.26)
         outBg.set('#080a10').lerp(acc, 0.11);
         outBorder.copy(white).lerp(acc, 0.50);
         outText.set('#f8fafc');
-        return {
-            bgAlpha: isActive ? 0.36 : 0.26,
-            borderAlpha: isActive ? 0.28 : 0.16,
-        };
+        out.bgAlpha = 0.26 + (0.36 - 0.26) * activeT;
+        out.borderAlpha = 0.16 + (0.28 - 0.16) * activeT;
+        return out;
     }
 
     // 左侧群唱声部：曜石冷黑高通透底 (active 0.30 / passed 0.22)，随歌手 avatarIndex 微调冷色阶
@@ -697,10 +747,9 @@ const resolveDarkTranslucentBubbleColors = (
     outBg.set('#06080d').lerp(sec, 0.05 + avatarTone * 0.06);
     outBorder.copy(white).lerp(sec, 0.28);
     outText.set('#e8edf5').lerp(prim, 0.28);
-    return {
-        bgAlpha: isActive ? 0.30 : 0.22,
-        borderAlpha: isActive ? 0.22 : 0.13,
-    };
+    out.bgAlpha = 0.22 + (0.30 - 0.22) * activeT;
+    out.borderAlpha = 0.13 + (0.22 - 0.13) * activeT;
+    return out;
 };
 
 interface RowSlotState {
@@ -721,6 +770,8 @@ interface RowSlotState {
     fullBoxH: number;
     tsOpacity: number;
     tsSlidePx: number;
+    /** 0..1 线性进度（200ms），渲染时经 smoothstep 缓动 */
+    activeP: number;
 }
 
 const createEmptyRowSlot = (): RowSlotState => ({
@@ -741,6 +792,7 @@ const createEmptyRowSlot = (): RowSlotState => ({
     fullBoxH: 52,
     tsOpacity: 0,
     tsSlidePx: 4,
+    activeP: 0,
 });
 
 export interface SpatialCappellaStageProps {
@@ -866,6 +918,26 @@ export const SpatialCappellaStage: React.FC<SpatialCappellaStageProps> = ({
         [],
     );
 
+    const shadowMaterials = useMemo(
+        () => POOL_INDICES.map(() => new THREE.ShaderMaterial({
+            vertexShader: COMMON_VERT,
+            fragmentShader: CAPPELLA_SOFT_SHADOW_FRAG,
+            uniforms: {
+                uQuadPx: { value: new THREE.Vector2(200, 100) },
+                uBoxPx: { value: new THREE.Vector2(160, 56) },
+                uOffsetPx: { value: new THREE.Vector2(0, SHADOW_OFFSET_Y_PX) },
+                uRadiiPx: { value: new THREE.Vector4(24, 24, 24, 6) },
+                uColor: { value: new THREE.Color('#000000') },
+                uAlpha: { value: 0 },
+                uSigmaPx: { value: SHADOW_SIGMA_PX },
+            },
+            transparent: true,
+            depthWrite: false,
+            toneMapped: false,
+        })),
+        [],
+    );
+
     const textMaterials = useMemo(() => POOL_INDICES.map(() => createSpatialTextMaterial()), []);
     const tsMaterials = useMemo(() => POOL_INDICES.map(() => createSpatialTextMaterial()), []);
 
@@ -911,6 +983,7 @@ export const SpatialCappellaStage: React.FC<SpatialCappellaStageProps> = ({
         streamingBuffers.forEach(b => b.texture.dispose());
         sharedPlaneGeom.dispose();
         bubbleMaterials.forEach(m => m.dispose());
+        shadowMaterials.forEach(m => m.dispose());
         textMaterials.forEach(m => m.dispose());
         tsMaterials.forEach(m => m.dispose());
         avatarMaterials.forEach(m => m.dispose());
@@ -926,6 +999,7 @@ export const SpatialCappellaStage: React.FC<SpatialCappellaStageProps> = ({
         streamingBuffers,
         sharedPlaneGeom,
         bubbleMaterials,
+        shadowMaterials,
         textMaterials,
         tsMaterials,
         avatarMaterials,
@@ -996,6 +1070,7 @@ export const SpatialCappellaStage: React.FC<SpatialCappellaStageProps> = ({
     const rowGroupRefs = useRef<Array<THREE.Group | null>>(POOL_INDICES.map(() => null));
     const avatarMeshRefs = useRef<Array<THREE.Mesh | null>>(POOL_INDICES.map(() => null));
     const bubbleMeshRefs = useRef<Array<THREE.Mesh | null>>(POOL_INDICES.map(() => null));
+    const shadowMeshRefs = useRef<Array<THREE.Mesh | null>>(POOL_INDICES.map(() => null));
     const textMeshRefs = useRef<Array<THREE.Mesh | null>>(POOL_INDICES.map(() => null));
     const emoMeshRefs = useRef<Array<THREE.Mesh | null>>(POOL_INDICES.map(() => null));
     const tsMeshRefs = useRef<Array<THREE.Mesh | null>>(POOL_INDICES.map(() => null));
@@ -1260,6 +1335,7 @@ export const SpatialCappellaStage: React.FC<SpatialCappellaStageProps> = ({
             s.fullBoxH = entry.fullBoxH;
             s.tsOpacity = 0;
             s.tsSlidePx = 4;
+            s.activeP = 0;
         });
 
         // 3. 逐槽位推进二阶弹簧动画与 SDF 着色器属性
@@ -1294,6 +1370,7 @@ export const SpatialCappellaStage: React.FC<SpatialCappellaStageProps> = ({
             const textMesh = textMeshRefs.current[i];
             const emoMesh = emoMeshRefs.current[i];
             const tsMesh = tsMeshRefs.current[i];
+            const shadowMesh = shadowMeshRefs.current[i];
             const slot = slots[i];
 
             if (!grp || !avatarMesh || !bubbleMesh || !textMesh || !emoMesh || !tsMesh) continue;
@@ -1443,6 +1520,7 @@ export const SpatialCappellaStage: React.FC<SpatialCappellaStageProps> = ({
             if (isEmo) {
                 // B1) 表情贴纸卡片 + 1.9s 周期 ±1.6° 摇摆
                 bubbleMesh.visible = false;
+                if (shadowMesh) shadowMesh.visible = false;
                 textMesh.visible = false;
                 emoMesh.visible = true;
 
@@ -1466,9 +1544,16 @@ export const SpatialCappellaStage: React.FC<SpatialCappellaStageProps> = ({
                 bubbleMesh.position.set(boxCenterXM, boxCenterYM, 0);
                 bubbleMesh.scale.set(boxWM, boxHM, 1);
 
+                // 200ms 状态过渡：active ↔ passed/waiting（线性进度 + smoothstep 缓动）
+                const stepP = dt / BUBBLE_STATE_TWEEN_SEC;
+                slot.activeP = isActive
+                    ? Math.min(1, slot.activeP + stepP)
+                    : Math.max(0, slot.activeP - stepP);
+                const activeT = slot.activeP * slot.activeP * (3 - 2 * slot.activeP);
+
                 const { bgAlpha, borderAlpha } = resolveDarkTranslucentBubbleColors(
                     msg,
-                    isActive,
+                    activeT,
                     theme,
                     workBgCol,
                     workBorderCol,
@@ -1488,11 +1573,38 @@ export const SpatialCappellaStage: React.FC<SpatialCappellaStageProps> = ({
                 bU.uBorderColor.value.copy(workBorderCol);
                 bU.uBorderAlpha.value = borderAlpha;
                 bU.uOpacity.value = slot.opacity;
-                bU.uIsActive.value = isActive ? 1 : 0;
+                bU.uIsActive.value = activeT > 0.02 ? 1 : 0;
                 bU.uGlowPhase.value = clock / Math.max(0.6, motionCfg.glowDuration);
                 bU.uGlowAlpha.value = (isRight ? motionCfg.glowRightAlpha : motionCfg.glowLeftAlpha)
                     * motionCfg.glowOpacity
-                    * 1.45;
+                    * 1.45
+                    * activeT;
+
+                // 激活气泡柔和投影（对应 2D `0 18px 48px`，alpha 取自强度配置）
+                if (shadowMesh) {
+                    const shAlpha = motionCfg.activeShadowAlpha * 0.6 * activeT * slot.opacity;
+                    if (shAlpha > 0.004) {
+                        const quadW = curW + SHADOW_QUAD_PAD_PX * 2;
+                        const quadH = curH + SHADOW_QUAD_PAD_PX * 2;
+                        shadowMesh.visible = true;
+                        shadowMesh.position.set(
+                            boxCenterXM,
+                            boxCenterYM + SHADOW_OFFSET_Y_PX * CHAT_PX_TO_METER,
+                            -0.002,
+                        );
+                        shadowMesh.scale.set(quadW * CHAT_PX_TO_METER, quadH * CHAT_PX_TO_METER, 1);
+                        const sU = shadowMaterials[i].uniforms;
+                        sU.uQuadPx.value.set(quadW, quadH);
+                        sU.uBoxPx.value.set(curW, curH);
+                        sU.uOffsetPx.value.set(0, 0);
+                        if (isRight) sU.uRadiiPx.value.set(24, 6, 24, 24);
+                        else sU.uRadiiPx.value.set(24, 24, 24, 6);
+                        sU.uColor.value.copy(workBgCol).lerp(SCRATCH_ACC, 0.12).multiplyScalar(0.6);
+                        sU.uAlpha.value = shAlpha;
+                    } else {
+                        shadowMesh.visible = false;
+                    }
+                }
 
                 // 文字贴图：正唱且尚在流式揭示期内使用恒定尺寸流式缓冲（1:1 逻辑像素锁定，彻底杜绝文字拉伸），
                 // 流式输出完成后（含超长持续句的后半段）立即无缝切换至完整全文静态高清缓存贴图
@@ -1635,6 +1747,14 @@ export const SpatialCappellaStage: React.FC<SpatialCappellaStageProps> = ({
                         geometry={sharedPlaneGeom}
                         material={avatarMaterials[slotIdx]}
                         renderOrder={24}
+                        raycast={() => null}
+                    />
+                    <mesh
+                        ref={el => { shadowMeshRefs.current[slotIdx] = el; }}
+                        geometry={sharedPlaneGeom}
+                        material={shadowMaterials[slotIdx]}
+                        visible={false}
+                        renderOrder={22}
                         raycast={() => null}
                     />
                     <mesh

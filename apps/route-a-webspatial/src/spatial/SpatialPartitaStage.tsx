@@ -46,6 +46,7 @@ import {
     type SpatialGlowWordDescriptor,
 } from './SpatialGlowWord3D';
 import { SpatialSubtitleOverlay3D } from './SpatialSubtitleOverlay3D';
+import { resolveLineHandoffTime, useLineDeckTransition } from './useLineDeckTransition';
 
 // src/spatial/SpatialPartitaStage.tsx
 // 「云阶 (partita)」原味 3D 舞台（A/B 双层叠化阶梯对象池 + 霓虹柔光 L 型引导线 + 三维景深/偏航入场 + 零重影）：
@@ -118,32 +119,6 @@ const createEmptyChunkAnim = (): ChunkAnimState => ({
     velScale: 0,
     opacity: 0,
     guideProgress: 0,
-});
-
-interface DeckLifecycleState {
-    mode: 'idle' | 'active' | 'exiting';
-    stageData: PreparedPartitaStageData | null;
-    entryAge: number;
-    exitAge: number;
-    exitDur: number;
-    exitStartOpacity: number;
-    exitStartScale: number;
-    exitStartBlur: number;
-    exitTargetScale: number;
-    lastScale: number;
-}
-
-const createEmptyDeckLifecycle = (): DeckLifecycleState => ({
-    mode: 'idle',
-    stageData: null,
-    entryAge: 0,
-    exitAge: 0,
-    exitDur: 0.30,
-    exitStartOpacity: 0,
-    exitStartScale: 1,
-    exitStartBlur: 0,
-    exitTargetScale: 1.10,
-    lastScale: 1,
 });
 
 export interface SpatialPartitaStageProps {
@@ -466,7 +441,8 @@ export const SpatialPartitaStage: React.FC<SpatialPartitaStageProps> = ({
 
     // 预热下一句布局与所有词块贴图
     useEffect(() => {
-        const next = nextLines[0];
+        // 预光栅化 N+1
+        const next = nextLines[0] ?? upcomingLine;
         if (!showText || !next) return;
         const nextLayout = layoutCache.getOrBuild(next, theme, VIRTUAL_WINDOW_H, resolvedTuning);
         if (nextLayout.columns.length === 0) return;
@@ -493,7 +469,7 @@ export const SpatialPartitaStage: React.FC<SpatialPartitaStageProps> = ({
                 });
             });
         });
-    }, [showText, nextLines, layoutCache, theme, resolvedTuning, lyricsFontScale, rasterCache]);
+    }, [showText, nextLines, upcomingLine, layoutCache, theme, resolvedTuning, lyricsFontScale, rasterCache]);
 
     const waitingRaster = useMemo(() => {
         if (!showText || activeLine) return null;
@@ -542,68 +518,18 @@ export const SpatialPartitaStage: React.FC<SpatialPartitaStageProps> = ({
     const deckChunkTransforms1Ref = useRef<SpatialChunkTransformState[]>(
         CHUNK_SLOT_INDICES.map(() => ({ xM: 0, yM: 0, zM: 0, rotZRad: 0, rotYRad: 0, scale: 1, opacity: 0 })),
     );
-    const deckLineOpacity0Ref = useRef(0);
-    const deckLineOpacity1Ref = useRef(0);
-    const deckLineBlur0Ref = useRef(0);
-    const deckLineBlur1Ref = useRef(0);
-
-    const deckStatesRef = useRef<[DeckLifecycleState, DeckLifecycleState]>([
-        createEmptyDeckLifecycle(),
-        createEmptyDeckLifecycle(),
-    ]);
-    const activeDeckIdxRef = useRef<0 | 1>(0);
-    const prevTimeRef = useRef<number | null>(null);
+    const deckCtl = useLineDeckTransition<PreparedPartitaStageData>();
 
     // React 渲染期间同步切换 A/B 双层 props，使活跃层与退场层的 SpatialGlowWordPool3D 立即拿到各自稳定的 items
     const targetStage = showText ? preparedStage : null;
-    const curActiveIdx = activeDeckIdxRef.current;
-    const curActiveState = deckStatesRef.current[curActiveIdx];
-    const nextKey = targetStage?.lineKey ?? '';
-    const curKey = curActiveState.mode === 'active' ? (curActiveState.stageData?.lineKey ?? '') : '';
+    deckCtl.sync(targetStage, showText);
 
-    if (nextKey !== curKey) {
-        const curOpRef = curActiveIdx === 0 ? deckLineOpacity0Ref : deckLineOpacity1Ref;
-        const curBlurRef = curActiveIdx === 0 ? deckLineBlur0Ref : deckLineBlur1Ref;
-        let writeIdx: 0 | 1 = curActiveIdx;
-
-        if (curActiveState.mode === 'active' && curActiveState.stageData && curOpRef.current > 0.03) {
-            const transMode = curActiveState.stageData.renderProfile?.lineTransitionMode ?? 'normal';
-            if (transMode === 'none') {
-                curActiveState.mode = 'idle';
-                curActiveState.stageData = null;
-            } else {
-                const isFast = transMode === 'fast';
-                curActiveState.mode = 'exiting';
-                curActiveState.exitAge = 0;
-                curActiveState.exitDur = isFast ? 0.16 : 0.30;
-                curActiveState.exitStartOpacity = curOpRef.current;
-                curActiveState.exitStartScale = curActiveState.lastScale;
-                curActiveState.exitStartBlur = curBlurRef.current;
-                curActiveState.exitTargetScale = !showText ? curActiveState.lastScale : (isFast ? 1.04 : 1.10);
-                writeIdx = (1 - curActiveIdx) as 0 | 1;
-                activeDeckIdxRef.current = writeIdx;
-            }
-        }
-
-        const nextDeck = deckStatesRef.current[writeIdx];
-        const nextOpRef = writeIdx === 0 ? deckLineOpacity0Ref : deckLineOpacity1Ref;
-        const nextBlurRef = writeIdx === 0 ? deckLineBlur0Ref : deckLineBlur1Ref;
-
-        if (targetStage) {
-            const transMode = targetStage.renderProfile?.lineTransitionMode ?? 'normal';
-            nextDeck.mode = 'active';
-            nextDeck.stageData = targetStage;
-            nextDeck.entryAge = 0;
-            nextDeck.lastScale = transMode === 'none' ? 1 : transMode === 'fast' ? 0.96 : 0.90;
-            nextOpRef.current = transMode === 'none' ? 1 : transMode === 'fast' ? 0.35 : 0;
-            nextBlurRef.current = transMode === 'none' ? 0 : transMode === 'fast' ? 4.0 : 8.5;
-        } else {
-            nextDeck.mode = 'idle';
-            nextDeck.stageData = null;
-            nextOpRef.current = 0;
-            nextBlurRef.current = 0;
-        }
-    }
+    const handoffNextLine = nextLines[0] ?? upcomingLine;
+    const handoffAt = useMemo(
+        () => (activeLine ? resolveLineHandoffTime(activeLine, handoffNextLine, getLineRenderEndTime(activeLine)) : Number.POSITIVE_INFINITY),
+        [activeLine, handoffNextLine],
+    );
+    deckCtl.setHandoff(preparedStage?.lineKey ?? '', handoffAt);
 
     const colorCache = useMemo(() => new Map<string, THREE.Color>(), []);
     const whiteColorObj = useMemo(() => new THREE.Color('#ffffff'), []);
@@ -619,12 +545,10 @@ export const SpatialPartitaStage: React.FC<SpatialPartitaStageProps> = ({
     const floatClockRef = useRef(0);
 
     useFrame((state, rawDelta) => {
-        rasterCache.pumpPrewarm(state.gl, 1.35);
-
         const dt = Math.min(Math.max(rawDelta, 1 / 240), 0.05);
         const now = currentTime.get();
-        const isSeekJump = prevTimeRef.current !== null && Math.abs(now - prevTimeRef.current) > 1.35;
-        prevTimeRef.current = now;
+        rasterCache.pumpPrewarm(state.gl, deckCtl.prewarmBudgetMs(now));
+        deckCtl.beginFrame(now, paused, showText);
 
         const nextLine = nextLineRef.current;
         if (nextLine && shouldPreheatLine(nextLine, now, PARTITA_PREHEAT_WINDOW)) {
@@ -645,7 +569,8 @@ export const SpatialPartitaStage: React.FC<SpatialPartitaStageProps> = ({
         const wave = Math.sin(phase);
         const yPx = wave >= 0 ? -wave * cfg.dist : -wave * cfg.dist * 0.45;
         const floatYM = -yPx * STAGE_PX_TO_METER;
-        const floatScale = 1 + Math.sin(phase) * 0.008;
+        // 对齐 2D 关键帧：上浮 +1% / 下沉 -0.5%
+        const floatScale = 1 + (wave >= 0 ? wave * 0.01 : wave * 0.005);
 
         if (floatContainerRef.current) {
             floatContainerRef.current.position.set(0, STAGE_CENTER_Y + floatYM, STAGE_Z);
@@ -653,10 +578,9 @@ export const SpatialPartitaStage: React.FC<SpatialPartitaStageProps> = ({
         }
 
         for (const deckIdx of [0, 1] as const) {
-            const deck = deckStatesRef.current[deckIdx];
+            const deck = deckCtl.decks[deckIdx];
             const deckGrp = deckGroupRefs.current[deckIdx];
-            const opRef = deckIdx === 0 ? deckLineOpacity0Ref : deckLineOpacity1Ref;
-            const blurRef = deckIdx === 0 ? deckLineBlur0Ref : deckLineBlur1Ref;
+            const opRef = deckCtl.opacity[deckIdx];
             const chunkTransforms = deckIdx === 0 ? deckChunkTransforms0Ref.current : deckChunkTransforms1Ref.current;
             const chunkAnims = deckChunkAnimsRef.current[deckIdx];
             const guideGroups = deckGuideGroupRefs.current[deckIdx];
@@ -667,15 +591,12 @@ export const SpatialPartitaStage: React.FC<SpatialPartitaStageProps> = ({
 
             if (!deckGrp) continue;
 
-            if (isSeekJump && deck.mode === 'exiting') {
-                deck.mode = 'idle';
-                deck.stageData = null;
-            }
+            const stageData = deck.stageData;
+            const profile = stageData?.renderProfile ?? null;
+            const visible = deckCtl.step(deckIdx, dt);
 
-            if (deck.mode === 'idle' || !deck.stageData || !deck.stageData.renderProfile) {
+            if (!visible || !stageData || !profile) {
                 deckGrp.visible = false;
-                opRef.current = 0;
-                blurRef.current = 0;
                 for (let ci = 0; ci < MAX_CHUNK_SLOTS; ci += 1) {
                     if (guideGroups[ci]) guideGroups[ci]!.visible = false;
                     chunkAnims[ci].boundKey = '';
@@ -684,53 +605,9 @@ export const SpatialPartitaStage: React.FC<SpatialPartitaStageProps> = ({
                 continue;
             }
 
-            const stageData = deck.stageData;
-            const profile = stageData.renderProfile!;
-            let deckScale = 1;
-            let deckZ = 0;
-
-            if (deck.mode === 'exiting') {
-                deck.exitAge += dt;
-                const p = clamp01(deck.exitAge / Math.max(0.08, deck.exitDur));
-                const ease = 1 - Math.pow(1 - p, 3);
-                opRef.current = deck.exitStartOpacity * (1 - ease);
-                deckScale = deck.exitStartScale + (deck.exitTargetScale - deck.exitStartScale) * ease;
-                blurRef.current = Math.max(deck.exitStartBlur, 8.5 * ease);
-                deckZ = -0.11 * ease;
-
-                if (p >= 0.995 || opRef.current <= 0.004) {
-                    deck.mode = 'idle';
-                    deck.stageData = null;
-                    opRef.current = 0;
-                    deckGrp.visible = false;
-                    continue;
-                }
-            } else {
-                deck.entryAge += dt;
-                const transMode = profile.lineTransitionMode;
-                if (transMode === 'none') {
-                    opRef.current = 1;
-                    deckScale = 1;
-                    blurRef.current = 0;
-                } else if (transMode === 'fast') {
-                    const p = clamp01(deck.entryAge / 0.16);
-                    const ease = 1 - (1 - p) * (1 - p);
-                    opRef.current = 0.35 + 0.65 * ease;
-                    deckScale = 0.96 + 0.04 * ease;
-                    blurRef.current = 4.0 * (1 - ease);
-                } else {
-                    const p = clamp01(deck.entryAge / 0.30);
-                    const ease = 1 - Math.pow(1 - p, 3);
-                    opRef.current = ease;
-                    deckScale = 0.90 + 0.10 * ease;
-                    blurRef.current = 8.5 * (1 - ease);
-                }
-                deck.lastScale = deckScale;
-            }
-
             deckGrp.visible = true;
-            deckGrp.position.set(0, 0, deckZ);
-            deckGrp.scale.setScalar(deckScale);
+            deckGrp.position.set(0, 0, deckCtl.pose.z);
+            deckGrp.scale.setScalar(deckCtl.pose.scale);
 
             const chunkCount = stageData.chunks.length;
             const fitScale = stageData.fitScale;
@@ -903,17 +780,17 @@ export const SpatialPartitaStage: React.FC<SpatialPartitaStageProps> = ({
         }
     });
 
-    const deck0Stage = deckStatesRef.current[0].mode !== 'idle' ? deckStatesRef.current[0].stageData : null;
-    const deck1Stage = deckStatesRef.current[1].mode !== 'idle' ? deckStatesRef.current[1].stageData : null;
+    const deck0Stage = deckCtl.decks[0].mode !== 'idle' ? deckCtl.decks[0].stageData : null;
+    const deck1Stage = deckCtl.decks[1].mode !== 'idle' ? deckCtl.decks[1].stageData : null;
 
     return (
         <group>
             <group ref={floatContainerRef} position={[0, STAGE_CENTER_Y, STAGE_Z]}>
                 {([0, 1] as const).map(deckIdx => {
                     const deckStage = deckIdx === 0 ? deck0Stage : deck1Stage;
-                    const deckMode = deckStatesRef.current[deckIdx].mode;
-                    const opRef = deckIdx === 0 ? deckLineOpacity0Ref : deckLineOpacity1Ref;
-                    const blurRef = deckIdx === 0 ? deckLineBlur0Ref : deckLineBlur1Ref;
+                    const deckMode = deckCtl.decks[deckIdx].mode;
+                    const opRef = deckCtl.opacity[deckIdx];
+                    const blurRef = deckCtl.blur[deckIdx];
                     const chunkTrRef = deckIdx === 0 ? deckChunkTransforms0Ref : deckChunkTransforms1Ref;
 
                     return (
