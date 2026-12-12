@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import {
@@ -67,6 +67,7 @@ import { SpatialSubtitleOverlay3D } from './SpatialSubtitleOverlay3D';
 const STAGE_ASPECT = 1.72;
 const STAGE_H_M = 1.66;
 const STAGE_CENTER_Y = 0.22;
+const SUBTITLE_ANCHOR = { position: [0, -0.10, -2.18] as [number, number, number] };
 
 const Z_VIEWFINDER = -2.10;
 const Z_HERO_LYRIC = -2.26;
@@ -955,8 +956,6 @@ export const SpatialLumiereStage: React.FC<SpatialLumiereStageProps> = ({
     } = visualizerProps;
 
     const tuning: LumiereTuning = rawTuning ?? DEFAULT_LUMIERE_TUNING;
-    const showNextLineHint = usePicoSpatialStore(s => s.showNextLineHint);
-
     const {
         activeLine,
         recentCompletedLine,
@@ -1566,7 +1565,7 @@ export const SpatialLumiereStage: React.FC<SpatialLumiereStageProps> = ({
 
         const heroPrep = showText && safeIdx >= 0 ? getPreparedLine(safeIdx) : null;
         const prevPrep = showText && safeIdx > 0 ? getPreparedLine(safeIdx - 1) : null;
-        const showUpcoming = showText && (tuning.windowNeighbors ?? 2) >= 2 && showNextLineHint;
+        const showUpcoming = showText && (tuning.windowNeighbors ?? 2) >= 2;
         const nextPrep = showUpcoming && safeIdx >= 0 && safeIdx + 1 < lines.length
             ? getPreparedLine(safeIdx + 1)
             : null;
@@ -2219,6 +2218,8 @@ export const SpatialLumiereStage: React.FC<SpatialLumiereStageProps> = ({
                 hideTranslationSubtitle={hideTranslationSubtitle}
                 subtitleOverlayLayout={subtitleOverlayLayout}
                 rasterCache={rasterCache}
+                currentTime={currentTime}
+                anchor={SUBTITLE_ANCHOR}
             />
         </group>
     );

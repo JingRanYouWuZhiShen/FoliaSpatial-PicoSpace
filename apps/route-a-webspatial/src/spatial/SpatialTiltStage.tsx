@@ -43,6 +43,7 @@ const STAGE_Z = -2.35;
 const TILT_Z_OFFSET = 0.10;
 const PULSE_Z_MAX = 0.04;
 const STAGE_CENTER_Y = 0.24;
+const SUBTITLE_ANCHOR = { position: [0, -0.10, -2.18] as [number, number, number] };
 const VIRTUAL_VIEWPORT_W = 1200;
 const AVAILABLE_WIDTH_PX = VIRTUAL_VIEWPORT_W * 0.85;
 const REM_PX = 16;
@@ -994,6 +995,8 @@ export const SpatialTiltStage: React.FC<SpatialTiltStageProps> = ({
                 hideTranslationSubtitle={hideTranslationSubtitle}
                 subtitleOverlayLayout={subtitleOverlayLayout}
                 rasterCache={rasterCache}
+                currentTime={currentTime}
+                anchor={SUBTITLE_ANCHOR}
             />
         </group>
     );

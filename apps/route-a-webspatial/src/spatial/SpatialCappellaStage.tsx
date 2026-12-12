@@ -1806,6 +1806,7 @@ export const SpatialCappellaStage: React.FC<SpatialCappellaStageProps> = ({
                 subtitleOverlayLayout={subtitleOverlayLayout}
                 rasterCache={rasterCache}
                 position={[0, -0.31, -2.18]}
+                currentTime={currentTime}
             />
         </group>
     );

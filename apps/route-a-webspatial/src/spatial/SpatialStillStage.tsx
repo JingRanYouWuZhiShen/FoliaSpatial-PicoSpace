@@ -131,7 +131,6 @@ export const SpatialStillStage: React.FC<SpatialStillStageProps> = ({
         songArtist,
     } = visualizerProps;
 
-    const showNextLineHint = usePicoSpatialStore(s => s.showNextLineHint);
     const [effectiveIndex, setEffectiveIndex] = useState(() => Math.max(0, currentLineIndex));
 
     useEffect(() => {
@@ -210,9 +209,6 @@ export const SpatialStillStage: React.FC<SpatialStillStageProps> = ({
         }
 
         return ([-1, 0, 1] as const).map(offset => {
-            if (offset === 1 && !showNextLineHint) {
-                return { offset, raster: null };
-            }
             const idx = effectiveIndex + offset;
             const line = lines[idx];
             if (!line) return { offset, raster: null };
@@ -239,7 +235,6 @@ export const SpatialStillStage: React.FC<SpatialStillStageProps> = ({
         });
     }, [
         showText,
-        showNextLineHint,
         lines,
         effectiveIndex,
         theme,

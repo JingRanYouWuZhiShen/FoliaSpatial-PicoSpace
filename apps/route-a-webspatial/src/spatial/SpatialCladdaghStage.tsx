@@ -44,6 +44,7 @@ import { SpatialSubtitleOverlay3D } from './SpatialSubtitleOverlay3D';
 
 const STAGE_Z = -2.55;
 const STAGE_CENTER_Y = 0.24;
+const SUBTITLE_ANCHOR = { position: [0, -0.10, -2.18] as [number, number, number] };
 const VIRTUAL_STAGE_W = 1120;
 const VIRTUAL_STAGE_H = 720;
 const BASE_RING_DEPTH_M = 0.66;
@@ -135,8 +136,6 @@ export const SpatialCladdaghStage: React.FC<SpatialCladdaghStageProps> = ({
         claddaghTuning = DEFAULT_CLADDAGH_TUNING,
         paused = false,
     } = visualizerProps;
-
-    const showNextLineHint = usePicoSpatialStore(s => s.showNextLineHint);
 
     const positionX = claddaghTuning.positionX ?? 0;
     const positionY = claddaghTuning.positionY ?? 0;
@@ -232,7 +231,8 @@ export const SpatialCladdaghStage: React.FC<SpatialCladdaghStageProps> = ({
 
     const lineIndicesToRender = useMemo(() => {
         if (lines.length === 0) return [];
-        const maxIdx = showNextLineHint ? renderBaseIndex + 2 : renderBaseIndex;
+        // 回环版面自带前后行，不受「下一句提示」副字幕开关影响。
+        const maxIdx = renderBaseIndex + 2;
         const indices: number[] = [];
         for (let i = renderBaseIndex - 1; i <= maxIdx; i += 1) {
             if (i >= 0 && i < lines.length) {
@@ -243,7 +243,7 @@ export const SpatialCladdaghStage: React.FC<SpatialCladdaghStageProps> = ({
             indices.push(centerLineIndex);
         }
         return indices;
-    }, [centerLineIndex, lines.length, renderBaseIndex, showNextLineHint]);
+    }, [centerLineIndex, lines.length, renderBaseIndex]);
 
     // 为当前活跃窗口最多 4 行绑定到 4 个固定环形槽位 (slot = ((lineIndex % 4) + 4) % 4)
     const slotAssignments = useMemo<Array<PreparedRingLineData | null>>(() => {
@@ -918,6 +918,8 @@ export const SpatialCladdaghStage: React.FC<SpatialCladdaghStageProps> = ({
                 hideTranslationSubtitle={hideTranslationSubtitle}
                 subtitleOverlayLayout={subtitleOverlayLayout}
                 rasterCache={rasterCache}
+                currentTime={currentTime}
+                anchor={SUBTITLE_ANCHOR}
             />
         </group>
     );

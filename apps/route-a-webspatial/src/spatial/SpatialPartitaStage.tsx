@@ -57,6 +57,7 @@ import { resolveLineHandoffTime, useLineDeckTransition } from './useLineDeckTran
 
 const STAGE_Z = -2.50;
 const STAGE_CENTER_Y = 0.24;
+const SUBTITLE_ANCHOR = { position: [0, -0.10, -2.18] as [number, number, number] };
 const ROW_STEP_Z_M = 0.085;
 const VIRTUAL_WINDOW_W = 1200;
 const VIRTUAL_WINDOW_H = 820;
@@ -910,6 +911,8 @@ export const SpatialPartitaStage: React.FC<SpatialPartitaStageProps> = ({
                 hideTranslationSubtitle={hideTranslationSubtitle}
                 subtitleOverlayLayout={subtitleOverlayLayout}
                 rasterCache={rasterCache}
+                currentTime={currentTime}
+                anchor={SUBTITLE_ANCHOR}
             />
         </group>
     );

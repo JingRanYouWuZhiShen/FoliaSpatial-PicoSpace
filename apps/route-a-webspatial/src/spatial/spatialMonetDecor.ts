@@ -4,10 +4,14 @@ import { loadLucideIcons, resolveLucideIconNode } from '../services/lucideIconRe
 
 // src/spatial/spatialMonetDecor.ts
 // VR port of 2D monet/MonetFloatingDecor.tsx: the theme's lyricsIcons (lucide) as pooled, textured sprites with
-// 20–40s drift/rotation loops and opacity breathing. A theme without icons yields no slots. The per-frame update
+// 20–40s drift/rotation loops and opacity breathing. An empty icon list yields no slots (the stage then passes MONET_DEFAULT_DECOR_ICONS). The per-frame update
 // writes only into existing objects (zero allocations).
 
 export const MONET_DECOR_COUNT = 10;
+/** VR-only fallback set used when a theme has no lyricsIcons, so the decor layer is always visible. */
+export const MONET_DEFAULT_DECOR_ICONS: readonly string[] = [
+    'Music', 'Star', 'Music2', 'Sparkles', 'Disc', 'Headphones', 'Mic', 'Moon', 'Music3', 'Cloud',
+];
 /** 2D px → VR metres at the decor plane (2D 1920px ≈ 3.1m wide). */
 const DECOR_PX_TO_M = 0.0016;
 /** Thin 1px strokes read much fainter at VR distance/resolution than on a flat screen. */

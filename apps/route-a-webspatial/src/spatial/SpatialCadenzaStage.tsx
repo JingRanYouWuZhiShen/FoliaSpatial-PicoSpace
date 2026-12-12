@@ -55,6 +55,7 @@ import {
 const VIRTUAL_VIEWPORT = { width: 1180, height: 780 } as const;
 const STAGE_Z = -2.46;
 const STAGE_FOCUS_Y_M = 0.27;
+const SUBTITLE_ANCHOR = { position: [0, -0.10, -2.18] as [number, number, number] };
 const CADENZA_PX_TO_METER = STAGE_PX_TO_METER * 0.96;
 const MAX_SAFE_SPAN_X_PX = 1060;
 const MAX_SAFE_SPAN_Y_PX = 350;
@@ -941,6 +942,8 @@ export const SpatialCadenzaStage: React.FC<SpatialCadenzaStageProps> = ({
                 hideTranslationSubtitle={hideTranslationSubtitle}
                 subtitleOverlayLayout={subtitleOverlayLayout}
                 rasterCache={rasterCache}
+                currentTime={currentTime}
+                anchor={SUBTITLE_ANCHOR}
             />
         </group>
     );

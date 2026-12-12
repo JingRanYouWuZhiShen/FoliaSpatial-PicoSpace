@@ -62,6 +62,7 @@ const CAMERA_VIEWPORT: ViewportSize = { width: 1440, height: 860 };
 
 const FUME_BASE_PX_TO_METER = 0.00242;
 const STAGE_CENTER_Y_M = 0.28;
+const SUBTITLE_ANCHOR = { position: [0, -0.10, -2.18] as [number, number, number] };
 
 // 中景基准弧幕 Z = -2.76m；加上 Δr 后：远景未唱层 = -3.82m，中景已唱层 = -2.76m，近景正唱特写层 = -1.84m！
 const READING_MID_Z_M = -2.76;
@@ -1918,6 +1919,8 @@ export const SpatialFumeStage: React.FC<SpatialFumeStageProps> = ({
                 hideTranslationSubtitle={hideTranslationSubtitle}
                 subtitleOverlayLayout={subtitleOverlayLayout}
                 rasterCache={subtitleRasterCache}
+                currentTime={currentTime}
+                anchor={SUBTITLE_ANCHOR}
             />
         </group>
     );

@@ -16,7 +16,7 @@ import {
 } from '../components/visualizer/monet/monetSongHandoff';
 import { resolveMonetChromeVisibility } from '../components/visualizer/monet/tuning';
 import { getLineRenderEndTime } from '../utils/lyrics/renderHints';
-import { buildLineGraphemeTimeline, type GraphemeTiming } from '../utils/lyrics/graphemeTiming';
+import { buildLineGraphemeTimeline, splitLyricGraphemes, type GraphemeTiming } from '../utils/lyrics/graphemeTiming';
 import { MONET_SCROLL_SPRING, resolveMonetFillWidth, resolveMonetGlow } from '../components/visualizer/monet/monetLyricMotion';
 import {
     resolveLyricSubtitleTracks,
@@ -33,6 +33,7 @@ import { usePicoSpatialStore } from './usePicoSpatialStore';
 import { loadCorsSafeImage } from './spatialCoverLoader';
 import {
     MONET_DECOR_COUNT,
+    MONET_DEFAULT_DECOR_ICONS,
     buildMonetDecorSlots,
     loadMonetDecorIcons,
     monetIntroProgress,
@@ -145,7 +146,26 @@ interface MonetLineRasterEntry {
     widthM: number;
     heightM: number;
     mainRowBottomV: number;
+    mainFontPx: number;
+    /** Karaoke metadata (active lines only; rowCount = 0 otherwise). */
+    rowCount: number;
+    rowX0: Float32Array;
+    rowW: Float32Array;
+    /** Grapheme index range [first, last) of each main row, into `offsets`. */
+    rowFirst: Int32Array;
+    rowLast: Int32Array;
+    /** Cumulative measured advance (px) per grapheme boundary; length = graphemes + 1. */
+    offsets: number[];
+    mainTopV: number;
+    rowHV: number;
 }
+
+const MONET_MAX_MAIN_ROWS = 5;
+let monetMeasureCtx: CanvasRenderingContext2D | null = null;
+const getMeasureCtx = (): CanvasRenderingContext2D => {
+    if (!monetMeasureCtx) monetMeasureCtx = document.createElement('canvas').getContext('2d')!;
+    return monetMeasureCtx;
+};
 
 let monetBlurScratch: HTMLCanvasElement | null = null;
 let monetGlowScratch: HTMLCanvasElement | null = null;
@@ -325,12 +345,66 @@ const buildMonetAlignedRaster = (params: {
 
     const mainRowBottomFraction = (padY + mainBlockH) / paddedH;
 
+    // ---- Karaoke metadata: real measured per-grapheme advances + per-row extents (active line only) ----
+    const rowX0 = new Float32Array(MONET_MAX_MAIN_ROWS);
+    const rowW = new Float32Array(MONET_MAX_MAIN_ROWS);
+    const rowFirst = new Int32Array(MONET_MAX_MAIN_ROWS);
+    const rowLast = new Int32Array(MONET_MAX_MAIN_ROWS);
+    let offsets: number[] = [0];
+    let rowCount = 0;
+    if (isActive) {
+        const timings = getLineMotionTiming(line).timings;
+        const chars = timings.length > 0
+            ? timings.map(t => t.char)
+            : splitLyricGraphemes(line.fullText?.trim() || '');
+        const mctx = getMeasureCtx();
+        mctx.font = mainFontSpec;
+        offsets = new Array<number>(chars.length + 1);
+        offsets[0] = 0;
+        const prefix = new Array<number>(chars.length + 1);
+        prefix[0] = 0;
+        let joined = '';
+        for (let i = 0; i < chars.length; i += 1) {
+            const adv = /^\s+$/.test(chars[i]) ? Math.max(mctx.measureText(chars[i]).width, mainFontPx * 0.22) : mctx.measureText(chars[i]).width;
+            offsets[i + 1] = offsets[i] + Math.max(0.5, adv);
+            joined += chars[i];
+            prefix[i + 1] = joined.length;
+        }
+        const graphemeAt = (utf16: number): number => {
+            for (let i = 0; i <= chars.length; i += 1) if (prefix[i] >= utf16) return i;
+            return chars.length;
+        };
+        rowCount = Math.min(MONET_MAX_MAIN_ROWS, mainLines.length);
+        let cursor = 0;
+        for (let r = 0; r < rowCount; r += 1) {
+            const rowText = mainLines[r].text;
+            let at = joined.indexOf(rowText, cursor);
+            if (at < 0) at = cursor;
+            const endAt = Math.min(joined.length, at + rowText.length);
+            rowFirst[r] = graphemeAt(at);
+            rowLast[r] = Math.max(rowFirst[r], graphemeAt(endAt));
+            cursor = endAt;
+            const wPx = Math.min(mainLines[r].width, paddedW - padX * 2);
+            rowW[r] = wPx / paddedW;
+            rowX0[r] = alignRight ? (paddedW - padX - wPx) / paddedW : padX / paddedW;
+        }
+    }
+
     return {
         key,
         texture,
         widthM: paddedW * STAGE_PX_TO_METER,
         heightM: paddedH * STAGE_PX_TO_METER,
         mainRowBottomV: Math.max(0, Math.min(1, 1 - mainRowBottomFraction)),
+        mainFontPx,
+        rowCount,
+        rowX0,
+        rowW,
+        rowFirst,
+        rowLast,
+        offsets,
+        mainTopV: 1 - padY / paddedH,
+        rowHV: mainLineH / paddedH,
     };
 };
 
@@ -363,11 +437,16 @@ uniform vec3 uSubColor;
 uniform vec3 uGlowColor;
 uniform float uOpacity;
 uniform float uBlurMix;
-uniform float uSweepProgress;
 uniform float uIsActive;
-uniform float uAlignRight;
 uniform float uMainRowBottomV;
 uniform float uGlowStrength;
+uniform float uSweepBoost;
+uniform float uRowCount;
+uniform float uMainTopV;
+uniform float uRowHV;
+uniform float uRowFill[5];
+uniform float uRowX0[5];
+uniform float uRowW[5];
 
 void main() {
     if (uOpacity <= 0.003) discard;
@@ -382,16 +461,35 @@ void main() {
     float bodyA = mix(mask.r, mask.g, clamp(uBlurMix, 0.0, 1.0));
 
     float isMainRow = step(uMainRowBottomV - 0.015, vUv.y);
-    float sweepCoord = uAlignRight > 0.5 ? (1.0 - vUv.x) : vUv.x;
 
     vec3 textCol = uMutedColor;
     float glowWave = 0.0;
+    float front = 0.0;
     if (uIsActive > 0.5) {
         if (isMainRow > 0.5) {
-            float lit = 1.0 - smoothstep(uSweepProgress - 0.04, uSweepProgress + 0.08, sweepCoord);
-            textCol = mix(mix(uMutedColor, uActiveColor, 0.52), uActiveColor, lit);
-            float distToFront = abs(sweepCoord - uSweepProgress);
-            glowWave = (0.28 + 0.72 * exp(-distToFront * distToFront * 20.0)) * uGlowStrength;
+            // Pick the wrapped main row under this pixel; its fill/extent come from measured glyph advances.
+            float rowF = clamp(floor((uMainTopV - vUv.y) / max(uRowHV, 0.0001)), 0.0, max(uRowCount - 1.0, 0.0));
+            float fillV = 1.0;
+            float rx0 = 0.0;
+            float rw = 1.0;
+            for (int i = 0; i < 5; i++) {
+                if (float(i) == rowF) {
+                    fillV = uRowFill[i];
+                    rx0 = uRowX0[i];
+                    rw = uRowW[i];
+                }
+            }
+            float localX = (vUv.x - rx0) / max(rw, 0.0001);
+            const float EDGE = 0.05;
+            float p = fillV * (1.0 + EDGE);
+            float lit = (1.0 - smoothstep(p - EDGE, p, localX)) * smoothstep(0.0, 0.004, fillV);
+            textCol = mix(uMutedColor, uActiveColor, lit);
+            // Bright leading edge only while the front is travelling inside this row.
+            float inRow = smoothstep(0.004, 0.03, fillV) * (1.0 - smoothstep(0.97, 1.0, fillV));
+            float dFront = (localX - (p - EDGE * 0.5)) / (EDGE * 1.6);
+            front = exp(-dFront * dFront) * inRow;
+            textCol = min(textCol + (uActiveColor * 0.35 + vec3(0.18)) * front * 0.6 * uSweepBoost, vec3(1.0));
+            glowWave = (0.30 + 0.55 * lit) * uGlowStrength + front * 0.17 * uSweepBoost;
         } else {
             textCol = uSubColor;
         }
@@ -399,7 +497,7 @@ void main() {
 
     // 二次幂收敛光晕尾迹：仅在笔画近缘形成极细腻的微光漫射，绝不出现块状边框
     float softField = pow(clamp(mask.b * 0.85 + mask.g * 0.20, 0.0, 1.0), 1.45);
-    float haloA = clamp(softField * glowWave, 0.0, 0.34);
+    float haloA = clamp(softField * glowWave, 0.0, 0.36);
     float combinedA = bodyA + haloA * (1.0 - bodyA);
     float outA = combinedA * uOpacity * railMask;
     if (outA < 0.003) discard;
@@ -579,35 +677,41 @@ interface SlotMotionState {
     blurMix: number;
     vy: number;
     exitK: number;
+    /** Seconds since this slot's line became the active line (gates the sweep start). */
+    activeAge: number;
+    /** Eases raster size jumps (active 36px <-> inactive 24px texture swap) so the resize is gradual. */
+    sizeK: number;
+    rasterFontPx: number;
 }
 
-const MOTION_TIMING_CACHE = new WeakMap<Line, { timings: GraphemeTiming[]; offsets: number[]; total: number }>();
+const MOTION_TIMING_CACHE = new WeakMap<Line, { timings: GraphemeTiming[] }>();
 const getLineMotionTiming = (line: Line) => {
     let c = MOTION_TIMING_CACHE.get(line);
     if (c) return c;
-    const timings = buildLineGraphemeTimeline(line);
-    const offsets = new Array<number>(timings.length + 1);
-    offsets[0] = 0;
-    for (let i = 0; i < timings.length; i += 1) {
-        const ch = timings[i].char;
-        const cp = ch.codePointAt(0) ?? 0;
-        const w = cp >= 0x2e80 ? 1 : /\s/.test(ch) ? 0.3 : 0.55;
-        offsets[i + 1] = offsets[i] + w;
-    }
-    c = { timings, offsets, total: Math.max(0.001, offsets[timings.length]) };
+    c = { timings: buildLineGraphemeTimeline(line) };
     MOTION_TIMING_CACHE.set(line, c);
     return c;
 };
 
-// VR port of 2D MONET_SCROLL_SPRING: fixed substeps, frame-rate independent, dt clamped
+// VR scroll: critically damped spring derived from the 2D spring, slowed ~2x (settle ~0.6s) so lines glide instead of jumping.
 const SPRING_MAX_DT = 1 / 30;
 const SPRING_SUBSTEP = 1 / 120;
+const VR_SCROLL_TIME_SCALE = 0.5;
+const VR_SCROLL_K = MONET_SCROLL_SPRING.stiffness * VR_SCROLL_TIME_SCALE * VR_SCROLL_TIME_SCALE;
+const VR_SCROLL_MASS = MONET_SCROLL_SPRING.mass;
+const VR_SCROLL_C = 2 * Math.sqrt(VR_SCROLL_K * VR_SCROLL_MASS);
+const VR_ENTRY_OFFSET_M = 0.09;
+const VR_SWEEP_DELAY_SEC = 0.15;
+const VR_RATE_OPACITY = 5.4;
+const VR_RATE_SCALE = 4.2;
+const VR_RATE_BLUR = 4.4;
+const VR_RATE_Z = 4.6;
+const VR_RATE_SIZE = 3.4;
 const stepScrollSpring = (st: SlotMotionState, target: number, dtRaw: number) => {
     let rem = Math.min(SPRING_MAX_DT, Math.max(0, dtRaw));
-    const { stiffness, damping, mass } = MONET_SCROLL_SPRING;
     while (rem > 1e-6) {
         const h = Math.min(SPRING_SUBSTEP, rem);
-        const a = (stiffness * (target - st.y) - damping * st.vy) / mass;
+        const a = (VR_SCROLL_K * (target - st.y) - VR_SCROLL_C * st.vy) / VR_SCROLL_MASS;
         st.vy += a * h;
         st.y += st.vy * h;
         rem -= h;
@@ -645,8 +749,6 @@ export const SpatialMonetStage: React.FC<SpatialMonetStageProps> = ({
         onLyricLineSeek,
         songHandoff = null,
     } = visualizerProps;
-
-    const showNextLineHint = usePicoSpatialStore(s => s.showNextLineHint);
 
     const handoffProgress = songHandoff?.progress ?? null;
     const [handoffCrossed, setHandoffCrossed] = useState(() => (
@@ -921,9 +1023,14 @@ export const SpatialMonetStage: React.FC<SpatialMonetStageProps> = ({
             uGlowColor: { value: new THREE.Color('#ffffff') },
             uOpacity: { value: 0 },
             uBlurMix: { value: 0 },
-            uSweepProgress: { value: 1 },
+            uSweepBoost: { value: 1 },
+            uRowCount: { value: 0 },
+            uMainTopV: { value: 1 },
+            uRowHV: { value: 0.2 },
+            uRowFill: { value: new Float32Array(MONET_MAX_MAIN_ROWS) },
+            uRowX0: { value: new Float32Array(MONET_MAX_MAIN_ROWS) },
+            uRowW: { value: new Float32Array(MONET_MAX_MAIN_ROWS) },
             uIsActive: { value: 0 },
-            uAlignRight: { value: 0 },
             uMainRowBottomV: { value: 0 },
             uGlowStrength: { value: 0.14 },
             uSlotCenterY: { value: 0 },
@@ -944,6 +1051,9 @@ export const SpatialMonetStage: React.FC<SpatialMonetStageProps> = ({
         blurMix: 0,
         vy: 0,
         exitK: 1,
+        activeAge: 0,
+        sizeK: 1,
+        rasterFontPx: 0,
     })));
     const slotBoundLineRef = useRef<Array<Line | null>>(POOL_SLOTS.map(() => null));
     const chorusAuraRef = useRef<THREE.Mesh>(null);
@@ -957,7 +1067,8 @@ export const SpatialMonetStage: React.FC<SpatialMonetStageProps> = ({
 
     const activeLayoutTargets = useMemo(() => {
         if (!showText || visibleEntries.length === 0) return [];
-        const filtered = visibleEntries.filter(e => showNextLineHint || e.offset <= 0);
+        // 莫奈版面自带下一句（轨道的下半段），不受「下一句提示」副字幕开关影响。
+        const filtered = visibleEntries;
         const items = filtered.map((entry) => {
             const isActive = entry.status === 'active' || entry.offset === 0;
             const raster = getOrBuildLineRaster(entry.line, entry.index, isActive);
@@ -984,7 +1095,6 @@ export const SpatialMonetStage: React.FC<SpatialMonetStageProps> = ({
     }, [
         showText,
         visibleEntries,
-        showNextLineHint,
         mirrored,
         activeFontPx,
         inactiveFontPx,
@@ -1218,7 +1328,8 @@ export const SpatialMonetStage: React.FC<SpatialMonetStageProps> = ({
     const lineCurveObj = useMemo(() => new THREE.Line(lineCurveGeom, lineCurveMat), [lineCurveGeom, lineCurveMat]);
 
     // 装饰：主题 lyricsIcons → 纹理精灵（10 槽池，无图标主题不渲染）
-    const decorIconsKey = (theme.lyricsIcons ?? []).filter(Boolean).join(',');
+    const themeDecorIcons = (theme.lyricsIcons ?? []).filter(Boolean);
+    const decorIconsKey = (themeDecorIcons.length > 0 ? themeDecorIcons : MONET_DEFAULT_DECOR_ICONS).join(',');
     const decorSlots = useMemo(
         () => buildMonetDecorSlots(decorIconsKey ? decorIconsKey.split(',') : []),
         [decorIconsKey],
@@ -1324,7 +1435,7 @@ export const SpatialMonetStage: React.FC<SpatialMonetStageProps> = ({
             _subCol.set('#cbd5e1');
         }
         _activeCol.copy(_primCol).lerp(new THREE.Color('#ffffff'), 0.30);
-        _mutedCol.copy(_primCol).lerp(new THREE.Color('#94a3b8'), 0.52);
+        _mutedCol.copy(_primCol).lerp(new THREE.Color('#94a3b8'), 0.62);
         // 文字微光与字身保持明亮柔和同色系，即使主题 accent 为深灰也绝不染出灰色暗边
         _glowCol.copy(_activeCol).lerp(_accCol, 0.25);
 
@@ -1411,25 +1522,37 @@ export const SpatialMonetStage: React.FC<SpatialMonetStageProps> = ({
 
             if (st.boundIndex !== lineIdx) {
                 st.boundIndex = lineIdx;
-                st.y = item.targetY + (item.entry.offset >= 0 ? -0.04 : 0.04);
-                st.z = targetZ - 0.02;
-                st.scale = targetScale * 0.97;
+                st.y = item.targetY + (item.entry.offset >= 0 ? -VR_ENTRY_OFFSET_M : VR_ENTRY_OFFSET_M);
+                st.z = targetZ - 0.03;
+                st.scale = targetScale * 0.96;
                 st.opacity = 0;
-                st.blurMix = 0.60;
+                st.blurMix = 0.70;
                 st.vy = 0;
                 st.exitK = 1;
+                st.activeAge = 0;
+                st.sizeK = 1;
+                st.rasterFontPx = item.raster.mainFontPx;
             }
 
-            const alpha = 1 - Math.exp(-11.5 * dt);
+            // Texture swap active<->inactive changes the raster size; start from the old apparent size and ease to 1.
+            if (st.rasterFontPx !== item.raster.mainFontPx) {
+                if (st.rasterFontPx > 0) st.sizeK *= st.rasterFontPx / item.raster.mainFontPx;
+                st.rasterFontPx = item.raster.mainFontPx;
+                if (item.isActive) st.activeAge = 0;
+            }
+            st.activeAge = item.isActive ? st.activeAge + dt : 0;
+
             stepScrollSpring(st, item.targetY, dt);
-            st.z = THREE.MathUtils.lerp(st.z, targetZ, alpha);
-            st.scale = THREE.MathUtils.lerp(st.scale, targetScale, alpha);
-            st.opacity = THREE.MathUtils.lerp(st.opacity, baseTargetOpacity, alpha);
-            st.blurMix = THREE.MathUtils.lerp(st.blurMix, targetBlur, alpha);
+            // Separate, slower rates: opacity leads, then scale / size follow, so the old line dims first and then shrinks.
+            st.z = THREE.MathUtils.damp(st.z, targetZ, VR_RATE_Z, dt);
+            st.scale = THREE.MathUtils.damp(st.scale, targetScale, VR_RATE_SCALE, dt);
+            st.opacity = THREE.MathUtils.damp(st.opacity, baseTargetOpacity, VR_RATE_OPACITY, dt);
+            st.blurMix = THREE.MathUtils.damp(st.blurMix, targetBlur, VR_RATE_BLUR, dt);
+            st.sizeK = THREE.MathUtils.damp(st.sizeK, 1, VR_RATE_SIZE, dt);
 
             st.exitK = 1;
-            const wM = item.raster.widthM * st.scale;
-            const hM = item.raster.heightM * st.scale;
+            const wM = item.raster.widthM * st.scale * st.sizeK;
+            const hM = item.raster.heightM * st.scale * st.sizeK;
             const alignAnchorX = mirrored
                 ? (RAIL_MAX_WIDTH_PX * 0.5 * STAGE_PX_TO_METER - wM * 0.5)
                 : (-RAIL_MAX_WIDTH_PX * 0.5 * STAGE_PX_TO_METER + wM * 0.5);
@@ -1442,19 +1565,37 @@ export const SpatialMonetStage: React.FC<SpatialMonetStageProps> = ({
             slotGroup.position.set(alignAnchorX, st.y, st.z);
             slotGroup.scale.set(wM, hM, 1);
 
-            let sweep = 1.0;
             let glowEnv = 0;
+            const u = mat.uniforms;
+            const rowFillArr = u.uRowFill.value as Float32Array;
+            const rowX0Arr = u.uRowX0.value as Float32Array;
+            const rowWArr = u.uRowW.value as Float32Array;
+            let rowCount = 0;
             if (item.isActive) {
                 const line = item.entry.line;
                 const endT = Math.max(line.startTime + 0.25, getLineRenderEndTime(line));
                 const mt = getLineMotionTiming(line);
+                const r = item.raster;
+                const offs = r.offsets;
+                const totalOff = offs[offs.length - 1] ?? 0;
+                let fw: number;
                 if (mt.timings.length > 0) {
                     const lastT = mt.timings[mt.timings.length - 1];
                     const fillEnd = Math.max(lastT.endTime, line.startTime + 0.05);
-                    const fw = resolveMonetFillWidth(nowSec, line.startTime, fillEnd, mt.offsets, mt.timings);
-                    sweep = Math.min(1.05, Math.max(0, fw / mt.total));
+                    fw = resolveMonetFillWidth(nowSec, line.startTime, fillEnd, offs, mt.timings);
                 } else {
-                    sweep = Math.min(1.05, Math.max(0, (nowSec - line.startTime) / (endT - line.startTime)));
+                    fw = totalOff * Math.min(1, Math.max(0, (nowSec - line.startTime) / (endT - line.startTime)));
+                }
+                // The sweep only begins once the line has had a moment to settle in.
+                const gate = THREE.MathUtils.smoothstep(st.activeAge, VR_SWEEP_DELAY_SEC, VR_SWEEP_DELAY_SEC + 0.3);
+                fw *= gate;
+                rowCount = r.rowCount;
+                for (let ri = 0; ri < rowCount; ri += 1) {
+                    const a = offs[r.rowFirst[ri]] ?? 0;
+                    const b = offs[r.rowLast[ri]] ?? a;
+                    rowFillArr[ri] = b - a > 1e-4 ? Math.min(1, Math.max(0, (fw - a) / (b - a))) : (fw >= b ? 1 : 0);
+                    rowX0Arr[ri] = r.rowX0[ri];
+                    rowWArr[ri] = r.rowW[ri];
                 }
                 let env = 0;
                 for (let wi = 0; wi < line.words.length; wi += 1) {
@@ -1469,7 +1610,6 @@ export const SpatialMonetStage: React.FC<SpatialMonetStageProps> = ({
                 }
             }
 
-            const u = mat.uniforms;
             u.uMap.value = item.raster.texture;
             u.uActiveColor.value.copy(_activeCol);
             u.uMutedColor.value.copy(_mutedCol);
@@ -1477,9 +1617,11 @@ export const SpatialMonetStage: React.FC<SpatialMonetStageProps> = ({
             u.uGlowColor.value.copy(_glowCol);
             u.uOpacity.value = st.opacity;
             u.uBlurMix.value = st.blurMix;
-            u.uSweepProgress.value = sweep;
+            u.uRowCount.value = rowCount;
+            u.uMainTopV.value = item.raster.mainTopV;
+            u.uRowHV.value = item.raster.rowHV;
+            u.uSweepBoost.value = item.entry.line.isChorus ? 1.35 : 1.0;
             u.uIsActive.value = item.isActive ? 1.0 : 0.0;
-            u.uAlignRight.value = mirrored ? 1.0 : 0.0;
             u.uMainRowBottomV.value = item.raster.mainRowBottomV;
             // 自然克制的轻柔微光（平时 0.10，副歌 0.18），杜绝突兀边框感
             u.uGlowStrength.value = (item.entry.line.isChorus ? 0.18 : 0.10) * (item.isActive ? Math.max(0.15, glowEnv) : 1);
@@ -1493,10 +1635,10 @@ export const SpatialMonetStage: React.FC<SpatialMonetStageProps> = ({
             const slotGroup = slotGroupRefs.current[s];
             const mat = slotMaterials[s];
             if (!slotGroup || !mat) continue;
-            st.opacity = THREE.MathUtils.damp(st.opacity, 0, 14, dt);
-            st.blurMix = THREE.MathUtils.damp(st.blurMix, 1, 14, dt);
+            st.opacity = THREE.MathUtils.damp(st.opacity, 0, 7, dt);
+            st.blurMix = THREE.MathUtils.damp(st.blurMix, 1, 7, dt);
             const prevK = st.exitK;
-            st.exitK = THREE.MathUtils.damp(st.exitK, 0.98, 14, dt);
+            st.exitK = THREE.MathUtils.damp(st.exitK, 0.98, 7, dt);
             if (prevK > 0) slotGroup.scale.multiplyScalar(st.exitK / prevK);
             if (st.opacity <= 0.005) {
                 st.opacity = 0;
