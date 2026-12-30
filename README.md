@@ -7,13 +7,37 @@
 
 ## 实机演示（PICO Space Pro · WebXR 全景舞台）
 
-| 3D 天文机械「时计 (`pendolo`)」 | 3D 深海迷航（`pulse-particles`） |
-| :---: | :---: |
-| ![3D 时计全景舞台演示](./docs/assets/demo-pendolo.gif) | ![3D 深海迷航全景环境演示](./docs/assets/demo-abyss.gif) |
+### 1. 原生 3D 空间歌词样式（寂静星空背景）
 
-| 3D 群唱（`cappella` · 新头像与透明表情贴纸） |
-| :---: |
-| ![3D 群唱演示](./docs/assets/demo-cappella.gif) |
+| 时计（`pendolo`） · 3D 天文机械表盘 | 织象（`tessera`） · 零重叠跳字 |
+| :---: | :---: |
+| ![3D 时计](./docs/assets/lyric-pendolo.gif) | ![3D 织象](./docs/assets/lyric-tessera.gif) |
+
+| 心象（`cadenza`） · 空间词云脉冲 | 流光（`classic`） · 立体散落点亮 |
+| :---: | :---: |
+| ![3D 心象](./docs/assets/lyric-cadenza.gif) | ![3D 流光](./docs/assets/lyric-classic.gif) |
+
+| 莫奈（`monet`） · 封面倒影与逐行扫光 | 群唱（`cappella`） · 气泡与新贴纸 |
+| :---: | :---: |
+| ![3D 莫奈](./docs/assets/lyric-monet.gif) | ![3D 群唱](./docs/assets/lyric-cappella.gif) |
+
+| 回环（`claddagh`） · 斜环轨道旋转 | 倾诉（`tilt`） · 立体倾角压印 |
+| :---: | :---: |
+| ![3D 回环](./docs/assets/lyric-claddagh.gif) | ![3D 倾诉](./docs/assets/lyric-tilt.gif) |
+
+| 静止（`still`） · 三行极简居中 | |
+| :---: | :---: |
+| ![3D 静止](./docs/assets/lyric-still.gif) | 以上 9 套演示均录制于 `寂静星空` 背景；工程内另外内置 `镜台 (diorama)`、`云阶 (partita)`、`绘光 (lumiere)` 3 套原生 3D 舞台（未在本次录屏中出镜）。 |
+
+### 2. 3D 全景空间环境背景
+
+| 深海迷航（`pulse-particles`） | 流光丝弦（`silk-strings`） |
+| :---: | :---: |
+| ![深海迷航](./docs/assets/bg-pulse-particles.gif) | ![流光丝弦](./docs/assets/bg-silk-strings.gif) |
+
+| 极光星云（`aurora-nebula`） | 寂静星空（`starry`） |
+| :---: | :---: |
+| ![极光星云](./docs/assets/bg-aurora-nebula.gif) | 见上方 9 套歌词演示（默认背景） |
 
 基于开源音乐播放器 **[Folia (`chthollyphile/folia-major`)](https://github.com/chthollyphile/folia-major)** 移植的 **PICO Space Pro (PICO OS 6)** 空间版本（**WebSpatial + WebXR + 本机内嵌 Node.js 独立服务**）。
 
