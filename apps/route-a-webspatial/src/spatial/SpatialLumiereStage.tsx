@@ -67,7 +67,7 @@ import { SpatialSubtitleOverlay3D } from './SpatialSubtitleOverlay3D';
 const STAGE_ASPECT = 1.72;
 const STAGE_H_M = 1.66;
 const STAGE_CENTER_Y = 0.22;
-const SUBTITLE_ANCHOR = { position: [0, -0.10, -2.18] as [number, number, number] };
+const SUBTITLE_ANCHOR = { position: [0, -0.30, -2.18] as [number, number, number] };
 
 const Z_VIEWFINDER = -2.10;
 const Z_HERO_LYRIC = -2.26;

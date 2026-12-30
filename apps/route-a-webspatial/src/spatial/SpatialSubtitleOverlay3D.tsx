@@ -14,7 +14,7 @@ import {
     resolveVisualizerSubtitleOverlayContent,
     type SubtitleOverlayRow,
 } from '../components/visualizer/VisualizerSubtitleOverlay';
-import { usePicoSpatialStore } from './usePicoSpatialStore';
+import { spatialChromeLivePose, usePicoSpatialStore } from './usePicoSpatialStore';
 import {
     STAGE_PX_TO_METER,
     measureCanvasTextWidth,
@@ -210,6 +210,8 @@ interface FadeSlot {
     raster: SpatialMultilineRaster | null;
     level: number;
     leaving: boolean;
+    frozenYTop: number;
+    frozenScale: number;
     mesh: THREE.Mesh | null;
     mat: THREE.MeshBasicMaterial | null;
 }
@@ -229,16 +231,42 @@ interface FadeElementProps {
     maxOpacity: number;
     anchor: SpatialSubtitleOverlayAnchor;
     layout: (raster: SpatialMultilineRaster | null, dt: number) => FadeLayout;
+    onVisibleHeightChange?: (visibleH: number) => void;
 }
 
 const easeLevel = (v: number): number => v * v * (3 - 2 * v);
+
+const resolveEffectiveMaxHeightM = (
+    anchorY: number,
+    anchorZ: number,
+    baseMaxH: number | undefined,
+): number => {
+    let effectiveMaxH = baseMaxH !== undefined ? baseMaxH : Number.POSITIVE_INFINITY;
+    if (spatialChromeLivePose.mounted) {
+        const horizOverlap = 1 - THREE.MathUtils.smoothstep(Math.abs(spatialChromeLivePose.yaw), 0.50, 0.72);
+        if (horizOverlap > 0.01) {
+            const halfBarH = THREE.MathUtils.lerp(0.066, 0.078, spatialChromeLivePose.expandProgress);
+            const barTopPitch = THREE.MathUtils.clamp(
+                spatialChromeLivePose.pitch + Math.atan2(halfBarH, 0.98),
+                -1.35,
+                1.35,
+            );
+            const distZ = Math.max(0.5, Math.abs(anchorZ));
+            const barSafeFloorY = Math.tan(barTopPitch) * distZ + 0.028;
+            const chromeAvailH = anchorY - barSafeFloorY;
+            const relaxedChromeH = chromeAvailH + ((1 - horizOverlap) / horizOverlap) * 0.18;
+            effectiveMaxH = Math.min(effectiveMaxH, relaxedChromeH);
+        }
+    }
+    return effectiveMaxH;
+};
 
 const FadeElement: React.FC<FadeElementProps> = props => {
     const propsRef = useRef(props);
     propsRef.current = props;
     const slotsRef = useRef<FadeSlot[]>([
-        { raster: null, level: 0, leaving: false, mesh: null, mat: null },
-        { raster: null, level: 0, leaving: false, mesh: null, mat: null },
+        { raster: null, level: 0, leaving: false, frozenYTop: 0, frozenScale: 1, mesh: null, mat: null },
+        { raster: null, level: 0, leaving: false, frozenYTop: 0, frozenScale: 1, mesh: null, mat: null },
     ]);
     const curRef = useRef(-1);
 
@@ -270,15 +298,20 @@ const FadeElement: React.FC<FadeElementProps> = props => {
             }
         }
 
-        const want = p.wantVisible();
         const layout = p.layout(target, dt);
+        const want = p.wantVisible();
         const a = p.anchor;
         const ax = a.position[0];
         const az = a.position[2];
         const align = a.align ?? 'center';
+        let leavingVisibleH = 0;
 
         for (let i = 0; i < 2; i += 1) {
             const s = slots[i];
+            if (s.raster && !s.leaving) {
+                s.frozenYTop = layout.yTop;
+                s.frozenScale = layout.scale;
+            }
             const mesh = s.mesh;
             const mat = s.mat;
             if (!mesh || !mat) continue;
@@ -296,14 +329,23 @@ const FadeElement: React.FC<FadeElementProps> = props => {
                 continue;
             }
 
+            if (s.leaving && s.level > 0.10) {
+                const slotVisibleH = s.raster.contentHeightPx * MESH_SCALE_PX * s.frozenScale;
+                if (slotVisibleH > leavingVisibleH) {
+                    leavingVisibleH = slotVisibleH;
+                }
+            }
+
             const e = easeLevel(s.level);
             const r = s.raster;
             if (!r) continue;
-            const sc = MESH_SCALE_PX * layout.scale;
+            const slotScale = s.leaving ? s.frozenScale : layout.scale;
+            const slotYTop = s.leaving ? s.frozenYTop : layout.yTop;
+            const sc = MESH_SCALE_PX * slotScale;
             const w = r.paddedWidthPx * sc;
             const h = r.paddedHeightPx * sc;
             const offY = shown ? -p.liftIn * (1 - e) : p.liftOut * (1 - e);
-            const centerY = layout.yTop + RASTER_PAD_Y * sc - h * 0.5 + offY;
+            const centerY = slotYTop + RASTER_PAD_Y * sc - h * 0.5 + offY;
             const centerX = align === 'left' ? ax + w * 0.5 : align === 'right' ? ax - w * 0.5 : ax;
 
             mesh.visible = true;
@@ -315,6 +357,8 @@ const FadeElement: React.FC<FadeElementProps> = props => {
             mesh.position.set(centerX, centerY, az);
             mesh.scale.set(w, h, 1);
         }
+
+        p.onVisibleHeightChange?.(leavingVisibleH);
     });
 
     const setMesh = (idx: number) => (m: THREE.Mesh | null) => {
@@ -433,10 +477,41 @@ export const SpatialSubtitleOverlay3D: React.FC<SpatialSubtitleOverlay3DProps> =
     // 每帧读取的最新输入（避免闭包过期，不触发重渲染）
     const liveRef = useRef({ activeLine, currentTime });
     liveRef.current = { activeLine, currentTime };
-    const stackRef = useRef({ ribbonH: 0, ribbonHSmooth: 0 });
+    const anchorYRef = useRef(resolvedAnchor.position[1]);
+    anchorYRef.current = resolvedAnchor.position[1];
+    const anchorZRef = useRef(resolvedAnchor.position[2]);
+    anchorZRef.current = resolvedAnchor.position[2];
+    const maxHeightRef = useRef<number | undefined>(resolvedAnchor.maxHeightM);
+    maxHeightRef.current = resolvedAnchor.maxHeightM;
+    const stackRef = useRef({
+        ribbonH: 0,
+        ribbonHSmooth: 0,
+        leavingRibbonH: 0,
+        ribbonFits: true,
+        peekFits: true,
+    });
 
-    const ribbonWant = useRef(() => true).current;
+    const onRibbonLeavingHeight = useRef((visibleH: number) => {
+        stackRef.current.leavingRibbonH = visibleH;
+    }).current;
+
+    const ribbonWant = useRef(() => {
+        if (spatialChromeLivePose.mounted && spatialChromeLivePose.centerMenuOpen) {
+            return false;
+        }
+        if (!stackRef.current.ribbonFits) {
+            return false;
+        }
+        return true;
+    }).current;
+
     const peekWant = useRef(() => {
+        if (spatialChromeLivePose.mounted && spatialChromeLivePose.centerMenuOpen) {
+            return false;
+        }
+        if (!stackRef.current.peekFits) {
+            return false;
+        }
         const { activeLine: al, currentTime: ct } = liveRef.current;
         if (!ct) return true;
         if (!al) return true;
@@ -448,30 +523,50 @@ export const SpatialSubtitleOverlay3D: React.FC<SpatialSubtitleOverlay3DProps> =
     }).current;
 
     const ribbonLayout = useRef((raster: SpatialMultilineRaster | null): FadeLayout => {
-        stackRef.current.ribbonH = raster ? raster.contentHeightPx * MESH_SCALE_PX : 0;
+        const st = stackRef.current;
+        const h = raster ? raster.contentHeightPx * MESH_SCALE_PX : 0;
+        st.ribbonH = h;
+        const effectiveMaxH = resolveEffectiveMaxHeightM(
+            anchorYRef.current,
+            anchorZRef.current,
+            maxHeightRef.current,
+        );
+        st.ribbonFits = !(Number.isFinite(effectiveMaxH) && effectiveMaxH < Math.max(0.024, h * 0.65));
         return { yTop: anchorYRef.current, scale: 1 };
     }).current;
-    const anchorYRef = useRef(resolvedAnchor.position[1]);
-    anchorYRef.current = resolvedAnchor.position[1];
-    const maxHeightRef = useRef<number | undefined>(resolvedAnchor.maxHeightM);
-    maxHeightRef.current = resolvedAnchor.maxHeightM;
 
     const peekLayout = useRef((raster: SpatialMultilineRaster | null, dt: number): FadeLayout => {
         const st = stackRef.current;
-        st.ribbonHSmooth = THREE.MathUtils.damp(st.ribbonHSmooth, st.ribbonH, 10, dt);
-        // 取平滑值与目标值的较大者，保证不会与字带重叠
-        const ribbonH = Math.max(st.ribbonHSmooth, st.ribbonH);
+        const targetRibbonH = Math.max(st.ribbonH, st.leavingRibbonH);
+        st.ribbonHSmooth = THREE.MathUtils.damp(st.ribbonHSmooth, targetRibbonH, 10, dt);
+        // 取平滑值、目标值与仍在退场字带高度的最大者，保证不会与字带重叠
+        const ribbonH = Math.max(st.ribbonHSmooth, st.ribbonH, st.leavingRibbonH);
         let gap = ribbonH > 0.001 ? PEEK_GAP_M : 0;
         let scale = PEEK_SCALE;
-        const maxH = maxHeightRef.current;
-        if (maxH && raster) {
-            const fullH = raster.contentHeightPx * MESH_SCALE_PX;
-            if (ribbonH + gap + fullH * scale > maxH) {
-                if (gap > 0) gap = PEEK_GAP_TIGHT_M;
-                const avail = maxH - ribbonH - gap;
-                scale = Math.max(PEEK_MIN_SCALE, Math.min(PEEK_SCALE, avail / Math.max(0.001, fullH)));
+        const effectiveMaxH = resolveEffectiveMaxHeightM(
+            anchorYRef.current,
+            anchorZRef.current,
+            maxHeightRef.current,
+        );
+        let peekFits = true;
+        if (Number.isFinite(effectiveMaxH)) {
+            if (raster) {
+                const fullPeekH = raster.contentHeightPx * MESH_SCALE_PX;
+                if (ribbonH + gap + fullPeekH * scale > effectiveMaxH) {
+                    if (gap > 0) {
+                        gap = Math.max(PEEK_GAP_TIGHT_M, effectiveMaxH - ribbonH - fullPeekH * scale);
+                    }
+                    const avail = effectiveMaxH - ribbonH - gap;
+                    if (avail < fullPeekH * PEEK_MIN_SCALE * 0.85) {
+                        peekFits = false;
+                    }
+                    scale = Math.max(PEEK_MIN_SCALE, Math.min(PEEK_SCALE, avail / Math.max(0.001, fullPeekH)));
+                }
+            } else if (effectiveMaxH - ribbonH < 0.015) {
+                peekFits = false;
             }
         }
+        st.peekFits = peekFits;
         return { yTop: anchorYRef.current - ribbonH - gap, scale };
     }).current;
 
@@ -487,6 +582,7 @@ export const SpatialSubtitleOverlay3D: React.FC<SpatialSubtitleOverlay3DProps> =
                 maxOpacity={resolvedOpacity}
                 anchor={resolvedAnchor}
                 layout={ribbonLayout}
+                onVisibleHeightChange={onRibbonLeavingHeight}
             />
             <FadeElement
                 raster={peekRaster}

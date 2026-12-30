@@ -19,7 +19,6 @@ export const BUILTIN_VISUALIZER_MODES = [
     'classic',
     'diorama',
     'nebbia',
-    'fume',
     'hanabi',
     'lumiere',
     'machi',
@@ -30,6 +29,7 @@ export const BUILTIN_VISUALIZER_MODES = [
     'sonnet',
     'still',
     'tempera',
+    'tessera',
     'tilt',
 ] as const;
 

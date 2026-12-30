@@ -124,6 +124,9 @@ interface DioramaSceneProps {
     /** VR comfort: hard cap on the active line's world width (scene units), so a long line never needs
      *  head-turning to read. Undefined keeps the 2D behaviour. */
     maxLineWidthUnits?: number;
+    /** VR 镜台的穿梭跃迁强度 0..1（每帧由 SpatialDioramaStage 写入）：只用于粒子隧道的流量加成，
+     *  速度感由画面表现而不是相机。不传即 0，桌面 2D 完全不受影响。 */
+    warpRef?: React.MutableRefObject<number>;
 }
 
 const DioramaScene: React.FC<DioramaSceneProps> = ({
@@ -152,6 +155,7 @@ const DioramaScene: React.FC<DioramaSceneProps> = ({
     gradientIntensity,
     keywordColoringEnabled,
     maxLineWidthUnits,
+    warpRef,
     disableSceneFog = false,
 }) => {
     const sceneGroupRef = useRef<THREE.Group>(null);
@@ -674,6 +678,7 @@ const DioramaScene: React.FC<DioramaSceneProps> = ({
                     transitionActive={transitionOutgoingIndex != null}
                     readHeadLine={globalIndex}
                     resetKey={activeSegKey}
+                    warpRef={warpRef}
                 />
             )}
 

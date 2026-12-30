@@ -10,7 +10,7 @@
 
 文件夹中的图片人物为 Folia 拟人形象(folia-chan)，任何与已有人物的相似之处纯属巧合。
 
-这些表情图片皆为 GPT Image2 模型生成，即AI生成的图片。
+这些表情图片皆为 AI 模型生成（上游内置表情由 GPT Image2 生成；本 PICO 移植版新增的 `chill1`、`happy2`、`happy3`、`love2`、`moved1`、`normal2`、`shock1`、`shy1`、`sleepy4`、`vibe4`、`vibe5` 由 Gemini / Nano Banana 生成）。
 
 这些图片的版权不受本仓库代码的 AGPL-3.0 许可证的约束，任何人都可以自由地使用，修改和分发这些图片，因为这些图片是由 AI 模型生成的，而不是由人类艺术家创作的，因此不受传统版权法的保护。
 

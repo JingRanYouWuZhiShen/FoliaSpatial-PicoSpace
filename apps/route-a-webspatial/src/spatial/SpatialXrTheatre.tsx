@@ -10,6 +10,7 @@ import { SpatialXrInputProvider } from './SpatialXrInputSystem';
 import { SpatialCloudCrystalEnvironment } from './SpatialCloudCrystalEnvironment';
 import { SpatialDioramaStage } from './SpatialDioramaStage';
 import { SpatialPendoloStage } from './SpatialPendoloStage';
+import { SpatialTesseraStage } from './SpatialTesseraStage';
 import { SpatialStillStage } from './SpatialStillStage';
 import { SpatialTiltStage } from './SpatialTiltStage';
 import { SpatialClassicStage } from './SpatialClassicStage';
@@ -19,11 +20,11 @@ import { SpatialMonetStage } from './SpatialMonetStage';
 import { SpatialLumiereStage } from './SpatialLumiereStage';
 import { SpatialCappellaStage } from './SpatialCappellaStage';
 import { SpatialCadenzaStage } from './SpatialCadenzaStage';
-import { SpatialFumeStage } from './SpatialFumeStage';
 import { SpatialHarmonyOverlay3D } from './SpatialHarmonyOverlay3D';
 import { SpatialFoliaStageScreen } from './SpatialFoliaStageScreen';
 import { SpatialFoliaChrome3D } from './SpatialFoliaChrome3D';
 import { SPATIAL_XR_PRESENTER_FLAG } from './spatialCanvasPreserveBuffer';
+import { isInsidePicoStandaloneApk } from './picoApkBridge';
 import {
     disableXrAnimationFrameRelay,
     enableXrAnimationFrameRelay,
@@ -251,6 +252,7 @@ export interface SpatialXrTheatreProps {
     onToggleLoop: () => void;
     onSelectSong: (song: SongResult) => void;
     onSetVisualizerMode: (mode: VisualizerMode) => void;
+    onLaunchPico360Vr?: () => void;
 }
 
 export const SpatialXrTheatre: React.FC<SpatialXrTheatreProps> = ({
@@ -266,6 +268,7 @@ export const SpatialXrTheatre: React.FC<SpatialXrTheatreProps> = ({
     onToggleLoop,
     onSelectSong,
     onSetVisualizerMode,
+    onLaunchPico360Vr,
 }) => {
     const xrMode = usePicoSpatialStore(s => s.xrMode);
     const activeSession = usePicoSpatialStore(s => s.activeSession);
@@ -347,7 +350,7 @@ export const SpatialXrTheatre: React.FC<SpatialXrTheatreProps> = ({
                 style={{ touchAction: 'none' }}
                 dpr={isActive ? [1, 1.5] : 0.2}
                 frameloop={isActive ? 'always' : 'demand'}
-                camera={{ position: [0, 1.55, 0.01], fov: 65, near: 0.04, far: 90 }}
+                camera={{ position: [0, 1.55, 0.01], fov: 65, near: 0.05, far: 180 }}
                 gl={{
                     alpha: false,
                     antialias: true,
@@ -371,6 +374,11 @@ export const SpatialXrTheatre: React.FC<SpatialXrTheatreProps> = ({
                             visualizerMode={visualizerProps.mode}
                             paused={Boolean(visualizerProps.paused)}
                             staticMode={Boolean(visualizerProps.staticMode)}
+                            songKey={
+                                currentSong?.id != null
+                                    ? String(currentSong.id)
+                                    : `${visualizerProps.songTitle ?? ''}|${visualizerProps.seed ?? ''}`
+                            }
                         />
 
                         <SpatialXrInputProvider
@@ -419,6 +427,10 @@ export const SpatialXrTheatre: React.FC<SpatialXrTheatreProps> = ({
                                     <SpatialPendoloStage
                                         visualizerProps={tunedVisualizerProps}
                                     />
+                                ) : tunedVisualizerProps.mode === 'tessera' ? (
+                                    <SpatialTesseraStage
+                                        visualizerProps={tunedVisualizerProps}
+                                    />
                                 ) : tunedVisualizerProps.mode === 'still' ? (
                                     <SpatialStillStage
                                         visualizerProps={tunedVisualizerProps}
@@ -453,10 +465,6 @@ export const SpatialXrTheatre: React.FC<SpatialXrTheatreProps> = ({
                                     />
                                 ) : tunedVisualizerProps.mode === 'cadenza' ? (
                                     <SpatialCadenzaStage
-                                        visualizerProps={tunedVisualizerProps}
-                                    />
-                                ) : tunedVisualizerProps.mode === 'fume' ? (
-                                    <SpatialFumeStage
                                         visualizerProps={tunedVisualizerProps}
                                     />
                                 ) : (
@@ -531,6 +539,27 @@ export const SpatialXrTheatre: React.FC<SpatialXrTheatreProps> = ({
                     </React.Suspense>
                 )}
             </Canvas>
+
+            {isActive && xrMode === 'preview-3d' && isInsidePicoStandaloneApk() && (
+                <div className="fixed top-3 right-4 z-[1250] flex items-center gap-2">
+                    {onLaunchPico360Vr && (
+                        <button
+                            type="button"
+                            onClick={onLaunchPico360Vr}
+                            className="rounded-full border border-sky-400/40 bg-sky-500/90 px-4 py-1.5 text-xs font-medium text-white shadow-lg backdrop-blur-md transition hover:bg-sky-400"
+                        >
+                            唤起 PICO 真 360° 全景舞台
+                        </button>
+                    )}
+                    <button
+                        type="button"
+                        onClick={() => { void exitSpatialXr(); }}
+                        className="rounded-full border border-white/15 bg-zinc-900/85 px-3 py-1.5 text-xs text-zinc-200 shadow-lg backdrop-blur-md transition hover:bg-zinc-800"
+                    >
+                        退出 3D 预览
+                    </button>
+                </div>
+            )}
         </div>
     );
 };

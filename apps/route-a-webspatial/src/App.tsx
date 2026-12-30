@@ -2934,6 +2934,7 @@ export default function App() {
                 onPlaySong={(song, queue) => playSong(song, queue)}
                 onNavigateToPlayer={navigateToPlayer}
                 onSetVisualizerMode={(mode) => handleSetVisualizerMode(mode)}
+                onRefreshLocalSongs={onRefreshLocalSongs}
             />
 
             {/* Folium `app.overlay` stage layers: above the whole app, inert unless a layer opts in. */}

@@ -8,6 +8,7 @@ import { enableXrAnimationFrameRelay } from './xrAnimationFrameRelay';
 const NATIVE_SPATIAL_3D_MODES = new Set<VisualizerMode>([
     'diorama',
     'pendolo',
+    'tessera',
     'still',
     'tilt',
     'classic',
@@ -17,16 +18,21 @@ const NATIVE_SPATIAL_3D_MODES = new Set<VisualizerMode>([
     'lumiere',
     'cappella',
     'cadenza',
-    'fume',
 ]);
 
 export const isNativeSpatial3DMode = (mode: VisualizerMode): boolean => NATIVE_SPATIAL_3D_MODES.has(mode);
 
-export type SpatialVrBackgroundMode = 'starry' | 'geo-sea' | 'pulse-particles' | 'void';
+export type SpatialVrBackgroundMode =
+    | 'starry'
+    | 'aurora-nebula'
+    | 'silk-strings'
+    | 'pulse-particles'
+    | 'void';
 
 export const SPATIAL_VR_BACKGROUND_MODES: readonly SpatialVrBackgroundMode[] = [
     'starry',
-    'geo-sea',
+    'aurora-nebula',
+    'silk-strings',
     'pulse-particles',
     'void',
 ] as const;
@@ -35,7 +41,8 @@ export const DEFAULT_SPATIAL_VR_BACKGROUND_MODE: SpatialVrBackgroundMode = 'star
 
 const isSpatialVrBackgroundMode = (value: unknown): value is SpatialVrBackgroundMode =>
     value === 'starry'
-    || value === 'geo-sea'
+    || value === 'aurora-nebula'
+    || value === 'silk-strings'
     || value === 'pulse-particles'
     || value === 'void';
 
@@ -43,10 +50,12 @@ export const getSpatialVrBackgroundModeLabel = (mode: SpatialVrBackgroundMode): 
     switch (mode) {
         case 'starry':
             return '寂静星空';
-        case 'geo-sea':
-            return '几何海';
+        case 'aurora-nebula':
+            return '极光星云';
+        case 'silk-strings':
+            return '流光丝弦';
         case 'pulse-particles':
-            return '律动粒子';
+            return '深海迷航';
         case 'void':
             return '空';
     }
@@ -63,6 +72,26 @@ export interface XrRendererBridge {
     gl: WebGLRenderer;
     setFrameloop: (frameloop: 'always' | 'demand' | 'never') => void;
 }
+
+/**
+ * 3D 播控栏实时姿态共享快照（由 SpatialFoliaChrome3D 在 useFrame 内零分配更新，
+ * 供 SpatialSubtitleOverlay3D 实时计算到底栏顶沿的可用净高与上弹菜单让位，零 React 重渲染开销）。
+ */
+export interface SpatialChromeLivePose {
+    yaw: number;
+    pitch: number;
+    expandProgress: number;
+    centerMenuOpen: boolean;
+    mounted: boolean;
+}
+
+export const spatialChromeLivePose: SpatialChromeLivePose = {
+    yaw: 0,
+    pitch: -0.32,
+    expandProgress: 1,
+    centerMenuOpen: false,
+    mounted: false,
+};
 
 const XR_OPTIONAL_FEATURES: string[] = ['local-floor', 'bounded-floor', 'hand-tracking'];
 const NEXT_LINE_HINT_STORAGE_KEY = 'folia_pico_next_line_hint_v1';

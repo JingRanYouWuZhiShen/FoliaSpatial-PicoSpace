@@ -81,6 +81,9 @@ interface DioramaParticleFieldProps {
     readHeadLine: number;
     /** Changes on song/round switch so the smoothed audio state restarts cleanly. */
     resetKey: string;
+    /** 穿梭跃迁强度 0..1（VR 镜台用）：跃迁中让点云隧道加速流动，速度感由画面而不是相机表现。
+     *  不传即 0，桌面 2D / 其它宿主完全不受影响。 */
+    warpRef?: React.MutableRefObject<number>;
 }
 
 /**
@@ -200,6 +203,7 @@ export const DioramaParticleField: React.FC<DioramaParticleFieldProps> = ({
     transitionActive,
     readHeadLine,
     resetKey,
+    warpRef,
 }) => {
     // Persistent BufferGeometry reused in place across lyric line shifts (no glGenBuffers/glDeleteBuffers churn).
     const persistentGeometryRef = useRef<THREE.BufferGeometry | null>(null);
@@ -272,6 +276,8 @@ export const DioramaParticleField: React.FC<DioramaParticleFieldProps> = ({
 
     useFrame((frameState, rawDelta) => {
         const delta = Math.min(rawDelta, 0.1);
+        // 穿梭跃迁强度：只加在画面表现上（隧道流量 / 摆动），不参与任何音频判定。
+        const warp = warpRef ? Math.min(1, Math.max(0, warpRef.current)) : 0;
         // Project-standard shared 0..255 bands, normalised. The audio-response slider is DELIBERATELY not
         // applied here: it used to multiply the bands before onset detection, where it scaled the signal
         // and the reference it was compared against by the same factor - so it barely reached the ripples,
@@ -308,7 +314,8 @@ export const DioramaParticleField: React.FC<DioramaParticleFieldProps> = ({
             // "born in the future" (or aged by hours) and freeze the surface.
             ripplesRef.current = createRipplePool();
         } else if (playbackDelta > 0) {
-            flowTimeRef.current += playbackDelta * response.flowSpeed;
+            // 跃迁时把流动时钟额外推进（最多 6 倍），隧道像被加速甩过；平时完全不变。
+            flowTimeRef.current += playbackDelta * response.flowSpeed * (1 + warp * 5);
         }
         previousPlaybackTimeRef.current = playbackTime;
 
@@ -395,7 +402,7 @@ export const DioramaParticleField: React.FC<DioramaParticleFieldProps> = ({
             u.uDetail.value = Math.min(1, treble.sustained * gain);
             u.uRippleSource.value = pool.sources;
             u.uRippleShape.value = pool.shapes;
-            u.uOffsetGain.value = mid.sustained * gain * 0.45;
+            u.uOffsetGain.value = Math.min(1, mid.sustained * gain * 0.45 + warp * 0.25);
             u.uFlow.value = flow;
             u.uFormation.value = formationRef.current;
             u.uScatter.value = scatterDistance;

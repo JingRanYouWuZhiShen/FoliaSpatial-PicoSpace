@@ -48,7 +48,7 @@ import { resolveLineHandoffTime, useLineDeckTransition } from './useLineDeckTran
 
 const STAGE_Z = -2.50;
 const STAGE_CENTER_Y = 0.24;
-const SUBTITLE_ANCHOR = { position: [0, -0.10, -2.18] as [number, number, number] };
+const SUBTITLE_ANCHOR = { position: [0, -0.30, -2.18] as [number, number, number] };
 const STAGE_ARC_RADIUS_M = 3.6;
 const VIRTUAL_VIEWPORT_W = 1200;
 const MAX_LINE_BOX_W_PX = 1040;

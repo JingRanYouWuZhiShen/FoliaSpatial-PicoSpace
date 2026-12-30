@@ -294,7 +294,7 @@ export default async function viteConfig(_config: ConfigEnv): Promise<UserConfig
       react(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['icon.svg'],
+        includeAssets: ['icon.svg', 'icon-192.png', 'icon-512.png'],
         devOptions: {
           enabled: true
         },
@@ -322,11 +322,25 @@ export default async function viteConfig(_config: ConfigEnv): Promise<UserConfig
           name: 'Folia Spatial · PICO OS 6',
           short_name: 'Folia Spatial',
           description: 'PICO Space Pro (PICO OS 6) 3D 全景沉浸动态歌词音乐播放器 (Route A: WebSpatial + WebXR)',
+          start_url: '/',
+          scope: '/',
           theme_color: '#09090b',
           background_color: '#09090b',
           display: 'standalone',
           display_override: ['standalone', 'minimal-ui'],
           icons: [
+            {
+              src: 'icon-192.png',
+              sizes: '192x192',
+              type: 'image/png',
+              purpose: 'any'
+            },
+            {
+              src: 'icon-512.png',
+              sizes: '512x512',
+              type: 'image/png',
+              purpose: 'any maskable'
+            },
             {
               src: 'icon.svg',
               sizes: '512x512',

@@ -14,23 +14,41 @@ REM   .\scripts\pico-debug.cmd open-sandbox
 REM   .\scripts\pico-debug.cmd logcat
 REM =========================================================================
 
-set "DEVTOOLS=F:\PicoSpacePro\DevTools"
-set "PICO_HOME=%DEVTOOLS%\PicoHome"
-set "ANDROID_HOME=%DEVTOOLS%\Android\Sdk"
-set "ANDROID_SDK_ROOT=%DEVTOOLS%\Android\Sdk"
-set "ANDROID_USER_HOME=%DEVTOOLS%\Android"
-set "ANDROID_AVD_HOME=%DEVTOOLS%\Android\avd"
-set "JAVA_HOME=C:\Program Files\Microsoft\jdk-25.0.4.7-hotspot"
-set "npm_config_prefix=%DEVTOOLS%\npm-global"
-set "npm_config_cache=%DEVTOOLS%\npm-cache"
-set "TEMP=%DEVTOOLS%\temp"
-set "TMP=%DEVTOOLS%\temp"
+if "%DEVTOOLS%"=="" (
+    if exist "F:\PicoSpacePro\DevTools" set "DEVTOOLS=F:\PicoSpacePro\DevTools"
+)
+
+if not "%DEVTOOLS%"=="" (
+    set "PICO_HOME=%DEVTOOLS%\PicoHome"
+    if exist "%DEVTOOLS%\Android\Sdk" (
+        set "ANDROID_HOME=%DEVTOOLS%\Android\Sdk"
+        set "ANDROID_SDK_ROOT=%DEVTOOLS%\Android\Sdk"
+        set "ANDROID_USER_HOME=%DEVTOOLS%\Android"
+        set "ANDROID_AVD_HOME=%DEVTOOLS%\Android\avd"
+    )
+    if exist "%DEVTOOLS%\jdk-21" set "JAVA_HOME=%DEVTOOLS%\jdk-21"
+    set "npm_config_prefix=%DEVTOOLS%\npm-global"
+    set "npm_config_cache=%DEVTOOLS%\npm-cache"
+    set "TEMP=%DEVTOOLS%\temp"
+    set "TMP=%DEVTOOLS%\temp"
+    set "PATH=%DEVTOOLS%\npm-global;%PATH%"
+)
+
+if "%JAVA_HOME%"=="" if exist "C:\Program Files\Microsoft\jdk-25.0.4.7-hotspot" set "JAVA_HOME=C:\Program Files\Microsoft\jdk-25.0.4.7-hotspot"
+if "%ANDROID_HOME%"=="" if not "%ANDROID_SDK_ROOT%"=="" set "ANDROID_HOME=%ANDROID_SDK_ROOT%"
+if "%ANDROID_HOME%"=="" if exist "%LOCALAPPDATA%\Android\Sdk" set "ANDROID_HOME=%LOCALAPPDATA%\Android\Sdk"
+
 set "PICO_CLI_NO_TELEMETRY=1"
 set "GIT_DIR_VS=E:\Microsoft Visual Studio\18\Community\Common7\IDE\CommonExtensions\Microsoft\TeamFoundation\Team Explorer\Git\cmd"
-set "PATH=%DEVTOOLS%\npm-global;%DEVTOOLS%\Android\Sdk\cmdline-tools\latest\bin;%DEVTOOLS%\Android\Sdk\platform-tools;%GIT_DIR_VS%;C:\Program Files\nodejs;%JAVA_HOME%\bin;%PATH%"
+if not "%ANDROID_HOME%"=="" set "PATH=%ANDROID_HOME%\cmdline-tools\latest\bin;%ANDROID_HOME%\platform-tools;%PATH%"
+if exist "%GIT_DIR_VS%" set "PATH=%GIT_DIR_VS%;%PATH%"
+if exist "C:\Program Files\nodejs" set "PATH=C:\Program Files\nodejs;%PATH%"
+if not "%JAVA_HOME%"=="" set "PATH=%JAVA_HOME%\bin;%PATH%"
 
-set "ADB_EXE=%DEVTOOLS%\Android\Sdk\platform-tools\adb.exe"
-set "PICO_CLI=%DEVTOOLS%\npm-global\pico-cli.cmd"
+set "ADB_EXE=adb"
+if not "%ANDROID_HOME%"=="" if exist "%ANDROID_HOME%\platform-tools\adb.exe" set "ADB_EXE=%ANDROID_HOME%\platform-tools\adb.exe"
+set "PICO_CLI=pico-cli"
+if not "%DEVTOOLS%"=="" if exist "%DEVTOOLS%\npm-global\pico-cli.cmd" set "PICO_CLI=%DEVTOOLS%\npm-global\pico-cli.cmd"
 set "ACTION=%~1"
 if "%ACTION%"=="" set "ACTION=status"
 

@@ -9,17 +9,17 @@ import {
     DIORAMA_CAMERA_LIFT,
     DIORAMA_HERO_DISTANCE,
     DIORAMA_SAFE_FRAME_FRACTION,
-    DIORAMA_DIST_AMP,
-    DIORAMA_LIFT_AMP,
     DIORAMA_SNAP_DISTANCE,
-    DIORAMA_SWAY_AMP,
+    type DioramaShotKind,
     type DioramaVec,
     frameHalfWidth,
     getDioramaShot,
     getDioramaTextPlacement,
     getFrame,
-    hashSeed,
+    resolveCameraDrift,
     resolveDioramaMotionParams,
+    resolveHoldSettle,
+    resolveReadHeadTruck,
     resolveShotOffset,
 } from '../components/visualizer/diorama/cameraPath';
 import {
@@ -36,49 +36,53 @@ import {
     TRANSITION_DURATION,
     transitionEase,
 } from '../components/visualizer/diorama/dioramaTransition';
-import { useVisualizerRuntime } from '../components/visualizer/runtime';
-import { SpatialTextRasterCache } from './spatialLyricRaster';
-import { SpatialSubtitleOverlay3D } from './SpatialSubtitleOverlay3D';
+import { SpatialDioramaInlineSubtitles } from './SpatialDioramaInlineSubtitles';
 import { buildLineGraphemeTimeline, type GraphemeTiming } from '../utils/lyrics/graphemeTiming';
 import { getLineRenderEndTime } from '../utils/lyrics/renderHints';
 import { resolveLyricTextDirection } from '../utils/lyrics/textDirection';
 
 // src/spatial/SpatialDioramaStage.tsx
-// Folia 原生 3D 镜台 (Diorama) 的 WebXR 全景防眩晕空间化宿主：
+// Folia 原生 3D 镜台 (Diorama) 的 WebXR 全景防眩晕空间化宿主。
 // 绝不劫持头显相机姿态，改用水平锁平（零横滚/零俯仰倾斜）的世界反向运镜组 (World-Inverse Rig)，
 // 让原版 3D 点云走廊、心象辉光逐字栅格与灵魂出窍漂移副本平滑流淌至用户正前方 3.2m 黄金视距。
+//
+// 运镜（参考 2D 版 CameraRig，用户定稿）：
+// - 永远只跟当前句读头：两级 SmoothDamp（target 2.2 / pos 1.55 / look 1.75）连续追随当前句
+//   "唱到的位置 + 该行 placement + 镜头偏移 + 有界读头横摇"，没有"下一句 startTime 必须到位"的时间表。
+// - 切句靠索引：currentLineIndex 在下一句 startTime 才变；变了之后相机才从旧机位平滑滑向新机位，
+//   新句自然"由远及近"（接近 2D 的节奏）。所以唱完前相机不会提前离开当前句。
+// - 句内运镜语言：12 种 shot（pushIn/orbit/track/...）+ 主题强度/推拉缩放；VR 下幅度 ×0.55，
+//   并把机位后退夹到 ≥4.7，避免近眼消隐在句内吃掉当前句。
+// - 长句：2D 同款有界读头横摇（resolveReadHeadTruck），横摇边界取 **VR 视场角**的安全画幅半宽，
+//   只做"把唱到的字夹在画面内"的克制跟随，不做整句扫。
+// - 切歌保留贝塞尔走廊飞行，飞行期间 warpRef 让点云隧道加速流动（切歌专属速度感）。
+// - seek/回顶：位置差 > 34 直接吸附。
 
 const SPATIAL_SCALE = 0.62; // 5.2 * 0.62 = 3.22m 黄金无辐辏冲突阅读距离
 const PRUNE_MARGIN_BEHIND = 4;
 const LOOP_RESTART_MAX_INDEX = 1;
 const INSTRUMENTAL_FRAMES = 96;
 const INSTRUMENTAL_SECONDS_PER_FRAME = 5;
-// VR comfort: idle drift is scaled down; shot/truck amplitudes are raised modestly (was 0.35 / 0.65).
-const VR_DRIFT_COMFORT = 0.35;
+
+// 2D CameraRig 的两级平滑系数，原样照搬（"接近 2D"的手感）。
+const BASE_TARGET_LAMBDA = 2.2;
+const BASE_POS_LAMBDA = 1.55;
+const BASE_LOOK_LAMBDA = 1.75;
+const ORIENT_FOLLOW_RATE = 2.1;
+const VR_CAMERA_LIFT = DIORAMA_CAMERA_LIFT * 0.45;
+// VR 舒适化：镜头幅度 ×0.55、机位后退下限 4.7（4.6 是当前句近眼消隐起点）、偏航限速 30°/s、
+// 呼吸漂移 ×0.35（2D 的 driftScale 原样再压一点，避免 VR 里更显眼）。
 const VR_SHOT_MOVE_SCALE = 0.55;
-const VR_TRUCK_SCALE = 0.8;
-// 轻微运镜 / 前瞻换句：句内缓慢推近 4%，下一句开始前 0.95s 镜头目标提前滑向下一句机位。
-const VR_PUSH_IN_FRACTION = 0.04;
-const VR_LINE_LEAD_SEC = 0.95;
-// 长句不让人左右摇头：活动行世界宽度上限（场景单位；×0.62 ≈ 2.9m，3.2m 视距下约 ±25° 视角内）。
-const VR_MAX_LINE_WIDTH_UNITS = 6.4;
-// 仅当行宽超过舒适宽度的 1.8 倍才缩放；其余长句交给镜头横摇跟读。
-const VR_LINE_SHRINK_FACTOR = 1.8;
-// 连续路径跟随：位置 smoothDamp（带速度）、偏航限速、横摇（读头）参数。
-const VR_POS_SMOOTH_SEC = 0.25;
-const VR_POS_MAX_SPEED = 4; // 场景单位/s（×0.62 ≈ 2.5m/s 上限，防晕动）
-const VR_YAW_SMOOTH_SEC = 0.4;
-const VR_YAW_MAX_RATE = (12 * Math.PI) / 180; // rad/s
-const VR_MIN_SEG_SEC = 0.2;
-// 到句驻留：每句开始后先在机位停留约 25% 句长（最多 3s），再飞向下一句，并比下一句 startTime 略早抵达。
-const VR_DWELL_FRACTION = 0.25;
-const VR_DWELL_MAX_SEC = 3;
-const VR_ARRIVE_EARLY_SEC = 0.25;
-const VR_PAN_LOOKAHEAD_SEC = 0.35;
-const VR_PAN_DEADZONE = 0.3; // 场景单位
-const VR_PAN_SMOOTH_SEC = 0.3;
-const VR_PAN_MAX_SPEED = 1.45; // 场景单位/s（≈0.9 m/s）
-const VR_PAN_MAX_ACCEL = 3.2; // 场景单位/s²
+const VR_DRIFT_COMFORT = 0.35;
+const VR_MIN_STATION_BACK = 4.7;
+// 长句横摇边界：用 VR 视场角（SpatialXrTheatre 里 Canvas 的相机，也是 DioramaScene 取景用同一台）
+// 的 92% 安全画幅，而不是 2D 版的 fov=55；横摇只把唱到的字夹在这个 VR 可见画幅内。
+const VR_SAFE_FRAME_FRACTION = DIORAMA_SAFE_FRAME_FRACTION;
+const VR_YAW_MAX_RATE = (30 * Math.PI) / 180; // rad/s
+// 长句硬上限：即使跟摇也绝不允许单行宽过这个值（≈±48° @ hero，仍在视野内）。
+const VR_MAX_LINE_WIDTH_UNITS = 11.5;
+const VR_MIN_FRAME_DELTA = 1 / 240;
+const VR_MAX_FRAME_DELTA = 0.05;
 
 const clamp01 = (v: number): number => Math.min(1, Math.max(0, v));
 
@@ -128,51 +132,16 @@ const shortestAngleDelta = (fromRad: number, toRad: number): number => {
     return diff;
 };
 
+// 由"平滑后的机位 → 平滑后的构图点"求水平偏航（对应 2D 的 lookAt 的水平分量）。
+const resolveYaw = (look: THREE.Vector3, pos: THREE.Vector3): number =>
+    Math.atan2(-(look.x - pos.x), -(look.z - pos.z));
+
 interface SpatialDioramaStageProps {
     visualizerProps: VisualizerSharedProps;
 }
 
 const _scaledCam = new THREE.Vector3();
-const _poseCur = { x: 0, y: 0, z: 0 };
 const _yAxis = new THREE.Vector3(0, 1, 0);
-const _anc = [
-    { x: 0, y: 0, z: 0 },
-    { x: 0, y: 0, z: 0 },
-    { x: 0, y: 0, z: 0 },
-    { x: 0, y: 0, z: 0 },
-];
-const _sd = { x: 0, v: 0 };
-
-// Unity 风格 SmoothDamp（带 maxSpeed），结果写入模块级 _sd，无逐帧分配。
-const damp1 = (cur: number, target: number, vel: number, smoothTime: number, maxSpeed: number, dt: number): void => {
-    const st = Math.max(0.0001, smoothTime);
-    const omega = 2 / st;
-    const x = omega * dt;
-    const ex = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x);
-    const maxChange = maxSpeed * st;
-    const change = Math.min(Math.max(cur - target, -maxChange), maxChange);
-    const tgt = cur - change;
-    const temp = (vel + omega * change) * dt;
-    let nv = (vel - omega * temp) * ex;
-    let out = tgt + (change + temp) * ex;
-    if ((target - cur > 0) === (out > target)) {
-        out = target;
-        nv = 0;
-    }
-    _sd.x = out;
-    _sd.v = nv;
-};
-
-const deadZone = (x: number, d: number): number => (x > d ? x - d : x < -d ? x + d : 0);
-
-interface RingItem {
-    res: NonNullable<ReturnType<typeof resolveGlobal>>;
-    kind: ReturnType<typeof getDioramaShot>;
-    place: ReturnType<typeof getDioramaTextPlacement>;
-    yaw: number;
-    t: number;
-    rtl: boolean;
-}
 
 interface VrFlightState {
     flying: boolean;
@@ -182,13 +151,15 @@ interface VrFlightState {
     fromX: number;
     fromY: number;
     fromZ: number;
-    // control point = live midpoint + this fixed bow offset (keeps the arc tracking a moving target)
     bowX: number;
     bowY: number;
     bowZ: number;
     fromYaw: number;
     yawDelta: number;
 }
+
+const dampComponent = (current: number, target: number, lambda: number, dt: number): number =>
+    THREE.MathUtils.damp(current, target, lambda, dt);
 
 export const SpatialDioramaStage: React.FC<SpatialDioramaStageProps> = ({
     visualizerProps,
@@ -207,10 +178,9 @@ export const SpatialDioramaStage: React.FC<SpatialDioramaStageProps> = ({
         subtitleTheme,
         subtitleFontScale = 1,
         subtitleOverlayOpacity,
-        subtitleOverlayBackground,
-        subtitleUpcomingLyricsBlur,
         hideTranslationSubtitle = false,
         subtitleOverlayLayout,
+        subtitleContentMode,
     } = visualizerProps;
 
     const worldRigRef = useRef<THREE.Group>(null);
@@ -218,16 +188,18 @@ export const SpatialDioramaStage: React.FC<SpatialDioramaStageProps> = ({
         flying: false, pending: false, epoch: 0, t: 0,
         fromX: 0, fromY: 0, fromZ: 0, bowX: 0, bowY: 0, bowZ: 0, fromYaw: 0, yawDelta: 0,
     });
-    const driftPhaseRef = useRef<{ seed: string | number | undefined; ph: number }>({ seed: undefined, ph: 0 });
-    const rasterCache = useMemo(() => new SpatialTextRasterCache(60), []);
-    useEffect(() => () => rasterCache.disposeAll(), [rasterCache]);
-    const { activeLine: subtitleActiveLine, recentCompletedLine, nextLines } = useVisualizerRuntime({
-        currentTime,
-        currentLineIndex,
-        lines,
-        getLineEndTime: getLineRenderEndTime,
-    });
+    // 2D 同款两级平滑状态：lead 追目标，pos 追 lead；look 同理；yaw 由 look−pos 的方向限速跟随。
+    const leadPosRef = useRef(new THREE.Vector3(0, 0.6, 9));
+    const posRef = useRef(new THREE.Vector3(0, 0.6, 9));
+    const leadLookRef = useRef(new THREE.Vector3(0, 0, -10));
+    const lookRef = useRef(new THREE.Vector3(0, 0, -10));
+    const yawRef = useRef(0);
+    const posInitRef = useRef(false);
+    const lastTimeRef = useRef(0);
+    // DioramaScene 每帧写入当前行实测世界宽度：2D 有界读头横摇按它计算。
     const activeLineWidthRef = useRef(0);
+    // 切歌飞行期间 0..1：只给画面看（点云隧道流量加成），不影响机位。
+    const warpRef = useRef(0);
 
     const tuning: DioramaTuning = dioramaTuning ?? DEFAULT_DIORAMA_TUNING;
     const motionParams = useMemo(
@@ -357,212 +329,180 @@ export const SpatialDioramaStage: React.FC<SpatialDioramaStageProps> = ({
         return () => window.clearTimeout(id);
     }, [transitionOutgoing]);
 
-    // 反向世界运镜平滑状态（双级低阻尼 THREE.MathUtils.damp，90Hz/120Hz 帧率无关，彻底消除切句急停急起）
-    const virtPosRef = useRef(new THREE.Vector3(0, 0.6, 5.2));
-    const virtVelRef = useRef(new THREE.Vector3(0, 0, 0));
-    const virtYawRef = useRef(0);
-    const yawVelRef = useRef(0);
-    const panRef = useRef({ lat: 0, vel: 0 });
-    const virtInitRef = useRef(false);
-
-    const resolved = useMemo(() => resolveGlobal(seq, globalIndex), [seq, globalIndex]);
+    // ── 当前行的结构：帧、placement、镜头类型、逐字时间轴（全部只随行变化，不逐帧） ─────────────────
+    const linesEpoch = activeSeg.linesEpoch;
+    const resolved = useMemo(
+        () => resolveGlobal(seq, globalIndex),
+        // seq 是可变引用；linesEpoch / 行数组变了必须重算（晚到的歌词会原地重建走廊）。
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [seq, globalIndex, linesEpoch, activeSeg.lines],
+    );
     const activeLine = resolved?.line ?? null;
     const timeline = useMemo(() => (activeLine ? buildLineGraphemeTimeline(activeLine) : []), [activeLine]);
     const rtl = useMemo(
         () => (activeLine ? resolveLyricTextDirection(activeLine.fullText) === 'rtl' : false),
         [activeLine],
     );
-    // 路径锚点环：[上一句, 当前句, 下一句, 下下句]（同一段内，缺失为 null）。
-    const ring = useMemo(() => {
-        const out: (RingItem | null)[] = [null, null, null, null];
-        for (let k = -1; k <= 2; k += 1) {
-            const r = k === 0 ? resolved : resolveGlobal(seq, globalIndex + k);
-            if (!r || !r.line || !resolved || r.segment !== resolved.segment) continue;
-            const f = r.frame.forward;
-            out[k + 1] = {
-                res: r,
-                kind: getDioramaShot(r.localIndex, r.segment.lines, r.segment.seed, motionParams.subMode),
-                place: getDioramaTextPlacement(r.localIndex, r.segment.seed, motionParams.weaveScale),
-                yaw: Math.atan2(-f.x, -f.z),
-                t: r.line.startTime,
-                rtl: resolveLyricTextDirection(r.line.fullText) === 'rtl',
-            };
-        }
-        return out;
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [seq, globalIndex, resolved, activeSeg.lines, motionParams.subMode, motionParams.weaveScale]);
+    const shotKind = useMemo<DioramaShotKind>(
+        () => (resolved
+            ? getDioramaShot(resolved.localIndex, resolved.segment.lines, resolved.segment.seed, motionParams.subMode)
+            : 'hold'),
+        [resolved, motionParams.subMode],
+    );
+    const placement = useMemo(
+        () => (resolved
+            ? getDioramaTextPlacement(resolved.localIndex, resolved.segment.seed, motionParams.weaveScale)
+            : null),
+        [resolved, motionParams.weaveScale],
+    );
 
-    useFrame((_state, rawDelta) => {
+    useFrame((state, rawDelta) => {
         const rig = worldRigRef.current;
-        if (!rig || !resolved) return;
+        if (!rig || !resolved || !placement) return;
 
-        const dt = Math.min(Math.max(rawDelta, 1 / 240), 0.05);
+        const dt = Math.min(Math.max(rawDelta, VR_MIN_FRAME_DELTA), VR_MAX_FRAME_DELTA);
         const now = currentTime.get();
-        const wordProgress = activeLine ? resolveWordProgress(activeLine, timeline, now) : 0;
+        const frame = resolved.frame;
+        const seedForLine = resolved.segment.seed;
+        const renderEnd = activeLine ? getLineRenderEndTime(activeLine) : 0;
+        const settle = activeLine ? resolveHoldSettle(now - renderEnd) : 1;
+        // 与 2D 相同的句内进度 / 逐字进度。
         let progress = activeLine ? 1 : 0;
         if (activeLine) {
-            const renderEndTime = getLineRenderEndTime(activeLine);
-            const span = renderEndTime - activeLine.startTime;
-            progress = span > 0 ? clamp01((now - activeLine.startTime) / span) : now >= activeLine.startTime ? 1 : 0;
+            const span = renderEnd - activeLine.startTime;
+            progress = span > 0
+                ? clamp01((now - activeLine.startTime) / span)
+                : now >= activeLine.startTime ? 1 : 0;
         }
+        const wordProgress = activeLine ? resolveWordProgress(activeLine, timeline, now) : 0;
 
-        const isCalm = theme.animationIntensity === 'calm';
+        // VR 视场角下的安全半宽：横摇把唱到的字夹在 VR 实际可见画幅内（与文字 fit 用的是同一台相机）。
+        const camera = state.camera as THREE.PerspectiveCamera;
+        const aspect = camera.isPerspectiveCamera ? camera.aspect : 1;
+        const fov = camera.isPerspectiveCamera ? camera.fov : 65;
+        const visibleHalf = frameHalfWidth(DIORAMA_HERO_DISTANCE, fov, aspect) * VR_SAFE_FRAME_FRACTION;
+        const trackWidth = activeLineWidthRef.current;
+        const truck = activeLine
+            ? resolveReadHeadTruck(
+                rtl ? 1 - wordProgress : wordProgress,
+                trackWidth,
+                visibleHalf,
+            ) * settle
+            : 0;
 
-        // Idle drift (resolveCameraDrift formula inlined: zero allocations), comfort-scaled, off in calm.
-        const dseed = resolved.segment.seed;
-        const dp = driftPhaseRef.current;
-        if (dp.seed !== dseed) {
-            dp.seed = dseed;
-            dp.ph = hashSeed(dseed) * 0.017;
-        }
-        const ph = dp.ph;
-        const driftAmt = isCalm ? 0 : motionParams.driftScale * VR_DRIFT_COMFORT;
-        const driftRight = (Math.sin(now * 0.11 + ph) * 0.6 + Math.sin(now * 0.047 + ph * 1.7) * 0.4) * DIORAMA_SWAY_AMP * driftAmt;
-        const driftUp = Math.sin(now * 0.09 + ph * 0.7) * DIORAMA_SWAY_AMP * 0.5 * driftAmt
-            + (Math.sin(now * 0.13 + ph * 1.3) * 0.6 + Math.sin(now * 0.061 + ph * 2.1) * 0.4) * DIORAMA_LIFT_AMP * driftAmt;
-        const driftBack = Math.sin(now * 0.05 + ph * 1.1) * DIORAMA_DIST_AMP * driftAmt;
-
-        const composePose = (
-            res: NonNullable<typeof resolved>,
-            kind: ReturnType<typeof getDioramaShot>,
-            place: ReturnType<typeof getDioramaTextPlacement>,
-            prog: number,
-            wProg: number,
-            truckR: number,
-            st: number,
-            out: { x: number; y: number; z: number },
-        ) => {
-            const fr = res.frame;
-            const Rr = fr.right;
-            const Ur = fr.up;
-            const Fr = fr.forward;
-            const hR = place.offsetR + truckR;
-            const hU = place.offsetU;
-            const bx = fr.position.x + Rr.x * hR + Ur.x * hU;
-            const by = fr.position.y + Rr.y * hR + Ur.y * hU;
-            const bz = fr.position.z + Rr.z * hR + Ur.z * hU;
-            const sh = !isCalm
-                ? resolveShotOffset(kind, {
-                    progress: prog,
-                    wordProgress: wProg,
-                    hero: DIORAMA_HERO_DISTANCE,
-                    lift: DIORAMA_CAMERA_LIFT * 0.45,
-                    seed: res.segment.seed,
-                    lineIndex: res.localIndex,
-                    // 在 XR 空间压低侧摆幅度，保留深空纵深流淌感，杜绝前庭眩晕
-                    moveScale: motionParams.moveScale * st * VR_SHOT_MOVE_SCALE,
-                })
-                : { right: 0, up: DIORAMA_CAMERA_LIFT * 0.25, back: DIORAMA_HERO_DISTANCE };
-            // 轻微运镜：整句唱段内缓慢推近（句末最多推近约 4%），换句时由前瞻混合平滑拉回，没有停顿。
-            const pushIn = isCalm ? 0 : DIORAMA_HERO_DISTANCE * VR_PUSH_IN_FRACTION * (prog * prog * (3 - 2 * prog)) * st;
-            const oR = sh.right + driftRight * st;
-            const oU = sh.up + driftUp * st;
-            const oB = sh.back + driftBack * st - pushIn;
-            out.x = bx + Rr.x * oR + Ur.x * oU - Fr.x * oB;
-            out.y = by + Rr.y * oR + Ur.y * oU - Fr.y * oB;
-            out.z = bz + Rr.z * oR + Ur.z * oU - Fr.z * oB;
-        };
-
-        // ── (A) 时间驱动的连续路径：按各句 startTime 对逐句锚点做三次 Hermite（Catmull-Rom 风格、
-        // 非均匀时间切线）插值，精确在 startTime 抵达该句机位，速度跨句 C1 连续，不停顿。 ──
-        const c1 = ring[1] ?? { res: resolved, kind: 'hold' as ReturnType<typeof getDioramaShot>, place: getDioramaTextPlacement(resolved.localIndex, resolved.segment.seed, motionParams.weaveScale), yaw: 0, t: 0, rtl };
-        const c0 = ring[0];
-        const c2 = ring[2];
-        const c3 = ring[3];
-        composePose(c1.res, c1.kind, c1.place, 0, 0, 0, 1, _anc[1]);
-        const P1 = _anc[1];
-        let poseX = P1.x;
-        let poseY = P1.y;
-        let poseZ = P1.z;
-        const F = resolved.frame.forward;
-        let targetYaw = Math.atan2(-F.x, -F.z);
-        let tNext = Infinity;
-        if (c2) {
-            composePose(c2.res, c2.kind, c2.place, 0, 0, 0, 1, _anc[2]);
-            const P2 = _anc[2];
-            const t1 = c1.t;
-            tNext = Math.max(c2.t, t1 + VR_MIN_SEG_SEC);
-            const h = tNext - t1;
-            // 到句后驻留：该句开始后先在机位停留 dwell 秒（读歌词的时间），剩余时间内缓入缓出地飞向下一句，
-            // 并略早于下一句 startTime 抵达，保证每句都是“到了 → 看 → 再走”，不会刚到就离开。
-            const dwell = Math.min(VR_DWELL_MAX_SEC, h * VR_DWELL_FRACTION);
-            const arriveBy = tNext - Math.min(VR_ARRIVE_EARLY_SEC, h * 0.1);
-            const moveSpan = Math.max(arriveBy - (t1 + dwell), VR_MIN_SEG_SEC);
-            const mv = clamp01((now - (t1 + dwell)) / moveSpan);
-            const e = mv * mv * mv * (mv * (mv * 6 - 15) + 10);
-            poseX = P1.x + (P2.x - P1.x) * e;
-            poseY = P1.y + (P2.y - P1.y) * e;
-            poseZ = P1.z + (P2.z - P1.z) * e;
-            // 偏航同样缓入缓出（展开到连续角度）。
-            const y1 = c1.yaw;
-            const y2 = y1 + shortestAngleDelta(y1, c2.yaw);
-            targetYaw = y1 + (y2 - y1) * e;
-        }
-
-        // 叠加层：句内运镜（shot offset / 推近）相对锚点的增量，在下一句前 VR_LINE_LEAD_SEC 内淡出，
-        // 新句从 0 起步，所以换句速度连续、没有硬停。漂移已含在锚点内。
-        composePose(resolved, c1.kind, c1.place, progress, wordProgress, 0, 1, _poseCur);
-        const deltaFade = tNext === Infinity ? 1 : 1 - THREE.MathUtils.smoothstep(now, tNext - VR_LINE_LEAD_SEC, tNext);
-        poseX += (_poseCur.x - P1.x) * deltaFade;
-        poseY += (_poseCur.y - P1.y) * deltaFade;
-        poseZ += (_poseCur.z - P1.z) * deltaFade;
-
-        // ── (B) 长句读头横摇：目标 = 即将唱到（+0.35s）字的横向位置 − 死区，smoothDamp 携带速度 + 加速度限制。
-        // 在最后一个字之后，目标平滑过渡到下一句起始字的位置（按字符密度估算宽度），避免换句时摇头回弹。 ──
-        const pan = panRef.current;
-        let latTarget = 0;
-        const lineW = activeLineWidthRef.current;
-        if (!isCalm && activeLine && lineW > 0.01 && timeline.length > 0) {
-            const wpLook = resolveWordProgress(activeLine, timeline, now + VR_PAN_LOOKAHEAD_SEC);
-            const xw = (rtl ? 0.5 - wpLook : wpLook - 0.5) * lineW;
-            latTarget = deadZone(xw, VR_PAN_DEADZONE);
-            if (c2 && Number.isFinite(tNext)) {
-                const blendStart = Math.min(getLineRenderEndTime(activeLine), tNext - VR_LINE_LEAD_SEC);
-                const e = THREE.MathUtils.smoothstep(now, blendStart, tNext);
-                if (e > 0) {
-                    const perChar = lineW / Math.max(1, activeLine.fullText.length);
-                    const nextW = Math.min((c2.res.line?.fullText.length ?? 0) * perChar, VR_MAX_LINE_WIDTH_UNITS * VR_LINE_SHRINK_FACTOR);
-                    const nextStart = deadZone((c2.rtl ? 0.5 : -0.5) * nextW, VR_PAN_DEADZONE);
-                    latTarget += (nextStart - latTarget) * e;
-                }
-            }
-            const halfW = lineW * 0.5;
-            latTarget = Math.min(Math.max(latTarget, -halfW), halfW);
-        }
-        {
-            damp1(pan.lat, latTarget, pan.vel, VR_PAN_SMOOTH_SEC, VR_PAN_MAX_SPEED, dt);
-            const maxDv = VR_PAN_MAX_ACCEL * dt;
-            const nv = pan.vel + Math.min(Math.max(_sd.v - pan.vel, -maxDv), maxDv);
-            pan.lat = Math.min(Math.max(pan.lat + (pan.vel + nv) * 0.5 * dt, -VR_MAX_LINE_WIDTH_UNITS * VR_LINE_SHRINK_FACTOR), VR_MAX_LINE_WIDTH_UNITS * VR_LINE_SHRINK_FACTOR);
-            pan.vel = Math.min(Math.max(nv, -VR_PAN_MAX_SPEED), VR_PAN_MAX_SPEED);
-        }
-
-        const posGap = Math.hypot(
-            poseX - virtPosRef.current.x,
-            poseY - virtPosRef.current.y,
-            poseZ - virtPosRef.current.z,
+        // 2D 同款镜头语言（VR 下幅度 ×0.55），以及有界的缓慢呼吸漂移。
+        const shot = activeLine
+            ? resolveShotOffset(shotKind, {
+                progress,
+                wordProgress,
+                hero: DIORAMA_HERO_DISTANCE,
+                lift: VR_CAMERA_LIFT,
+                seed: seedForLine,
+                lineIndex: resolved.localIndex,
+                moveScale: motionParams.moveScale * settle * VR_SHOT_MOVE_SCALE,
+            })
+            : { right: 0, up: VR_CAMERA_LIFT, back: DIORAMA_HERO_DISTANCE };
+        const drift = resolveCameraDrift(
+            now,
+            seedForLine,
+            motionParams.driftScale * VR_DRIFT_COMFORT,
         );
+        const back = Math.max(shot.back + drift.dist, VR_MIN_STATION_BACK);
 
-        // ── New-song flight: quadratic bezier from the previous pose to the new corridor, eased, with the
-        // yaw eased alongside. Horizon stays locked (no bank/roll at all, vs. 2D's 0.025 bank). ──
+        // 2D 同款构图：文字中心（含 placement + 横摇）→ 镜头偏移；look 取构图点。
+        const headR = placement.offsetR + truck;
+        const baseX = frame.position.x + frame.right.x * headR + frame.up.x * placement.offsetU;
+        const baseY = frame.position.y + frame.right.y * headR + frame.up.y * placement.offsetU;
+        const baseZ = frame.position.z + frame.right.z * headR + frame.up.z * placement.offsetU;
+        const poseX = baseX
+            + frame.right.x * (shot.right + drift.swayX)
+            + frame.up.x * (shot.up + drift.swayY + drift.lift)
+            - frame.forward.x * back;
+        const poseY = baseY
+            + frame.right.y * (shot.right + drift.swayX)
+            + frame.up.y * (shot.up + drift.swayY + drift.lift)
+            - frame.forward.y * back;
+        const poseZ = baseZ
+            + frame.right.z * (shot.right + drift.swayX)
+            + frame.up.z * (shot.up + drift.swayY + drift.lift)
+            - frame.forward.z * back;
+        const lookOff = placement.lookR * settle;
+        const lookX = baseX + frame.right.x * lookOff;
+        const lookY = baseY + frame.right.y * lookOff;
+        const lookZ = baseZ + frame.right.z * lookOff;
+
+        // ── 两级平滑（2D 同款）───────────────────────────────────────────────────────────────────
+        const speedRatio = THREE.MathUtils.clamp(0.42 / Math.max(0.15, motionParams.smoothTime), 0.65, 1.45);
+        const targetLambda = BASE_TARGET_LAMBDA * speedRatio;
+        const posLambda = BASE_POS_LAMBDA * speedRatio;
+        const lookLambda = BASE_LOOK_LAMBDA * speedRatio;
+        const timeJump = Math.abs(now - lastTimeRef.current) > 0.4;
         const flight = flightRef.current;
-        if (flight.pending && virtInitRef.current) {
+        const posGap = Math.hypot(
+            poseX - posRef.current.x,
+            poseY - posRef.current.y,
+            poseZ - posRef.current.z,
+        );
+        // 切歌飞行要自己从旧机位飞过去：pending/flying 期间不能用吸附把起点直接搬到新场景。
+        const snapping = !posInitRef.current
+            || (!flight.pending && !flight.flying && (timeJump || posGap > DIORAMA_SNAP_DISTANCE));
+
+        if (snapping) {
+            leadPosRef.current.set(poseX, poseY, poseZ);
+            posRef.current.set(poseX, poseY, poseZ);
+            leadLookRef.current.set(lookX, lookY, lookZ);
+            lookRef.current.set(lookX, lookY, lookZ);
+            yawRef.current = resolveYaw(lookRef.current, posRef.current);
+            posInitRef.current = true;
+        } else {
+            leadPosRef.current.set(
+                dampComponent(leadPosRef.current.x, poseX, targetLambda, dt),
+                dampComponent(leadPosRef.current.y, poseY, targetLambda, dt),
+                dampComponent(leadPosRef.current.z, poseZ, targetLambda, dt),
+            );
+            posRef.current.set(
+                dampComponent(posRef.current.x, leadPosRef.current.x, posLambda, dt),
+                dampComponent(posRef.current.y, leadPosRef.current.y, posLambda, dt),
+                dampComponent(posRef.current.z, leadPosRef.current.z, posLambda, dt),
+            );
+            leadLookRef.current.set(
+                dampComponent(leadLookRef.current.x, lookX, targetLambda, dt),
+                dampComponent(leadLookRef.current.y, lookY, targetLambda, dt),
+                dampComponent(leadLookRef.current.z, lookZ, targetLambda, dt),
+            );
+            lookRef.current.set(
+                dampComponent(lookRef.current.x, leadLookRef.current.x, lookLambda, dt),
+                dampComponent(lookRef.current.y, leadLookRef.current.y, lookLambda, dt),
+                dampComponent(lookRef.current.z, leadLookRef.current.z, lookLambda, dt),
+            );
+        }
+
+        // ── 切歌 / 循环的走廊飞行（保留原贝塞尔弧线；切歌时 warpRef 让隧道加速流动） ─────────────
+        let warp = 0;
+        if (flight.pending && posInitRef.current) {
             flight.pending = false;
             flight.flying = true;
             flight.t = 0;
-            const vp = virtPosRef.current;
-            flight.fromX = vp.x; flight.fromY = vp.y; flight.fromZ = vp.z;
+            flight.fromX = posRef.current.x;
+            flight.fromY = posRef.current.y;
+            flight.fromZ = posRef.current.z;
             const ctrl = bezierControl(
-                { x: vp.x, y: vp.y, z: vp.z },
+                { x: posRef.current.x, y: posRef.current.y, z: posRef.current.z },
                 { x: poseX, y: poseY, z: poseZ },
-                resolved.segment.seed,
+                seedForLine,
                 flight.epoch,
             );
-            flight.bowX = ctrl.x - (vp.x + poseX) * 0.5;
-            flight.bowY = ctrl.y - (vp.y + poseY) * 0.5;
-            flight.bowZ = ctrl.z - (vp.z + poseZ) * 0.5;
-            flight.fromYaw = virtYawRef.current;
-            flight.yawDelta = shortestAngleDelta(virtYawRef.current, targetYaw);
+            flight.bowX = ctrl.x - (posRef.current.x + poseX) * 0.5;
+            flight.bowY = ctrl.y - (posRef.current.y + poseY) * 0.5;
+            flight.bowZ = ctrl.z - (posRef.current.z + poseZ) * 0.5;
+            flight.fromYaw = yawRef.current;
+            flight.yawDelta = shortestAngleDelta(
+                yawRef.current,
+                resolveYaw(
+                    new THREE.Vector3(lookX, lookY, lookZ),
+                    new THREE.Vector3(poseX, poseY, poseZ),
+                ),
+            );
         } else if (flight.pending) {
             flight.pending = false;
         }
@@ -578,50 +518,34 @@ export const SpatialDioramaStage: React.FC<SpatialDioramaStageProps> = ({
             const cx = (flight.fromX + poseX) * 0.5 + flight.bowX;
             const cy = (flight.fromY + poseY) * 0.5 + flight.bowY;
             const cz = (flight.fromZ + poseZ) * 0.5 + flight.bowZ;
-            const fx = a * flight.fromX + b * cx + c * poseX;
-            const fy = a * flight.fromY + b * cy + c * poseY;
-            const fz = a * flight.fromZ + b * cz + c * poseZ;
-            virtPosRef.current.set(fx, fy, fz);
-            virtVelRef.current.set(0, 0, 0);
-            yawVelRef.current = 0;
-            const fyaw = flight.fromYaw + flight.yawDelta * e;
-            virtYawRef.current = fyaw;
+            posRef.current.set(
+                a * flight.fromX + b * cx + c * poseX,
+                a * flight.fromY + b * cy + c * poseY,
+                a * flight.fromZ + b * cz + c * poseZ,
+            );
+            leadPosRef.current.copy(posRef.current);
+            yawRef.current = flight.fromYaw + flight.yawDelta * e;
+            warpRef.current = Math.sin(Math.PI * te);
             if (te >= 1) flight.flying = false;
-        } else if (!virtInitRef.current || posGap > DIORAMA_SNAP_DISTANCE * 1.5) {
-            virtPosRef.current.set(poseX, poseY, poseZ);
-            virtVelRef.current.set(0, 0, 0);
-            virtYawRef.current = targetYaw;
-            yawVelRef.current = 0;
-            pan.lat = 0;
-            pan.vel = 0;
-            virtInitRef.current = true;
         } else {
-            // 带速度的 smoothDamp：从已有速度出发，没有“从零起步”的滞后。
-            const vp = virtPosRef.current;
-            const vv = virtVelRef.current;
-            damp1(vp.x, poseX, vv.x, VR_POS_SMOOTH_SEC, VR_POS_MAX_SPEED, dt);
-            vp.x = _sd.x; vv.x = _sd.v;
-            damp1(vp.y, poseY, vv.y, VR_POS_SMOOTH_SEC, VR_POS_MAX_SPEED, dt);
-            vp.y = _sd.x; vv.y = _sd.v;
-            damp1(vp.z, poseZ, vv.z, VR_POS_SMOOTH_SEC, VR_POS_MAX_SPEED, dt);
-            vp.z = _sd.x; vv.z = _sd.v;
-
-            const yawGoal = virtYawRef.current + shortestAngleDelta(virtYawRef.current, targetYaw);
-            damp1(virtYawRef.current, yawGoal, yawVelRef.current, VR_YAW_SMOOTH_SEC, VR_YAW_MAX_RATE, dt);
-            virtYawRef.current = _sd.x;
-            yawVelRef.current = _sd.v;
+            // 偏航 = look − pos 的方向：2D 的 lookAt 水平分量，限速跟随（不做整句追字）。
+            const yawGoal = resolveYaw(lookRef.current, posRef.current);
+            const yawDelta = shortestAngleDelta(yawRef.current, yawGoal);
+            const maxStep = VR_YAW_MAX_RATE * dt;
+            const step = Math.min(
+                Math.max(yawDelta * (1 - Math.exp(-ORIENT_FOLLOW_RATE * dt)), -maxStep),
+                maxStep,
+            );
+            yawRef.current += step;
+            warpRef.current = 0;
         }
+        lastTimeRef.current = now;
 
         // 世界反向变换：仅绕垂直 Y 轴水平对齐（零 Roll / 零 Pitch），保证地平线 100% 稳固！
-        const invYaw = -virtYawRef.current;
+        const invYaw = -yawRef.current;
         rig.scale.setScalar(SPATIAL_SCALE);
         rig.rotation.set(0, invYaw, 0);
-
-        // 横摇偏移沿平滑后的相机右轴（水平，零俯仰/横滚）叠加在路径位置之后，避免二次滞后。
-        const vy = virtYawRef.current;
-        _scaledCam.copy(virtPosRef.current);
-        _scaledCam.x += Math.cos(vy) * pan.lat;
-        _scaledCam.z -= Math.sin(vy) * pan.lat;
+        _scaledCam.copy(posRef.current);
         _scaledCam.multiplyScalar(SPATIAL_SCALE).applyAxisAngle(_yAxis, invYaw);
         rig.position.set(
             -_scaledCam.x,
@@ -635,7 +559,6 @@ export const SpatialDioramaStage: React.FC<SpatialDioramaStageProps> = ({
     const gradientEnabled = tuning.gradientEnabled ?? DEFAULT_DIORAMA_TUNING.gradientEnabled;
 
     return (
-        <>
         <group ref={worldRigRef}>
             <DioramaScene
                 theme={theme}
@@ -667,26 +590,27 @@ export const SpatialDioramaStage: React.FC<SpatialDioramaStageProps> = ({
                 gradientIntensity={gradientEnabled ? (tuning.gradientIntensity ?? DEFAULT_DIORAMA_TUNING.gradientIntensity) : 0}
                 keywordColoringEnabled={tuning.keywordColoringEnabled ?? DEFAULT_DIORAMA_TUNING.keywordColoringEnabled}
                 disableSceneFog
-                maxLineWidthUnits={VR_MAX_LINE_WIDTH_UNITS * VR_LINE_SHRINK_FACTOR}
+                maxLineWidthUnits={VR_MAX_LINE_WIDTH_UNITS}
+                warpRef={warpRef}
             />
+            {showText && !isInstrumental && !hideTranslationSubtitle && (
+                <SpatialDioramaInlineSubtitles
+                    theme={theme}
+                    subtitleTheme={subtitleTheme}
+                    sequencer={seq}
+                    globalIndex={globalIndex}
+                    transitionOutgoingIndex={transitionOutgoing}
+                    currentTime={currentTime}
+                    weaveScale={motionParams.weaveScale}
+                    effectiveLyricsFontScale={lyricsFontScale * 1.08}
+                    subtitleFontScale={subtitleFontScale}
+                    subtitleOverlayOpacity={subtitleOverlayOpacity}
+                    hideTranslationSubtitle={hideTranslationSubtitle}
+                    subtitleOverlayLayout={subtitleOverlayLayout}
+                    subtitleContentMode={subtitleContentMode}
+                    maxLineWidthUnits={VR_MAX_LINE_WIDTH_UNITS}
+                />
+            )}
         </group>
-        <SpatialSubtitleOverlay3D
-            showText={showText}
-            activeLine={subtitleActiveLine}
-            recentCompletedLine={recentCompletedLine}
-            nextLines={nextLines}
-            theme={theme}
-            subtitleTheme={subtitleTheme}
-            lyricsFontScale={lyricsFontScale}
-            subtitleFontScale={subtitleFontScale}
-            subtitleOverlayOpacity={subtitleOverlayOpacity}
-            subtitleOverlayBackground={subtitleOverlayBackground}
-            subtitleUpcomingLyricsBlur={subtitleUpcomingLyricsBlur}
-            hideTranslationSubtitle={hideTranslationSubtitle}
-            subtitleOverlayLayout={subtitleOverlayLayout}
-            currentTime={currentTime}
-            rasterCache={rasterCache}
-        />
-        </>
     );
 };

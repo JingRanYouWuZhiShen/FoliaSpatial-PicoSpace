@@ -11,8 +11,8 @@ export type {
     VisualizerSharedProps,
 } from './definition';
 
-// Central mode registry. Entries are discovered from each visualizer's local entry file.
-const visualizerEntryModules = import.meta.glob<VisualizerEntryModule>('./*/entry.tsx', { eager: true });
+// Central mode registry. Entries are discovered from each visualizer's local entry file ('fume' / 浮名 removed per user configuration).
+const visualizerEntryModules = import.meta.glob<VisualizerEntryModule>(['./*/entry.tsx', '!./fume/entry.tsx'], { eager: true });
 
 const buildVisualizerRegistry = (modules: Record<string, VisualizerEntryModule>) => {
     const entries = Object.entries(modules).map(([path, module]) => {

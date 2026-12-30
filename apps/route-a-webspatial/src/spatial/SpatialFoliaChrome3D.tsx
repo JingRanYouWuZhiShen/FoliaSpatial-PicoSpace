@@ -8,6 +8,7 @@ import { getVisualizerModeLabel, VISUALIZER_REGISTRY } from '../components/visua
 import { useAudioSettingsStore } from '../stores/useAudioSettingsStore';
 import {
     getSpatialVrBackgroundModeLabel,
+    spatialChromeLivePose,
     usePicoSpatialStore,
 } from './usePicoSpatialStore';
 import { loadCorsSafeImage } from './spatialCoverLoader';
@@ -955,6 +956,8 @@ export const SpatialFoliaChrome3D: React.FC<SpatialFoliaChrome3DProps> = ({
             window.clearTimeout(recenterPulseTimerRef.current);
             recenterPulseTimerRef.current = null;
         }
+        spatialChromeLivePose.mounted = false;
+        spatialChromeLivePose.centerMenuOpen = false;
     }, []);
 
     const setPanelOpenState = (next: boolean) => {
@@ -2433,6 +2436,12 @@ export const SpatialFoliaChrome3D: React.FC<SpatialFoliaChrome3DProps> = ({
         }
 
         const showExpanded = p > 0.04;
+        spatialChromeLivePose.yaw = barPoseCurrentRef.current.yaw;
+        spatialChromeLivePose.pitch = barPoseCurrentRef.current.pitch;
+        spatialChromeLivePose.expandProgress = p;
+        spatialChromeLivePose.centerMenuOpen = showExpanded && centerMenuMode !== 'closed';
+        spatialChromeLivePose.mounted = true;
+
         const scaleVal = 0.88 + 0.12 * p;
         if (centerGroupRef.current) {
             centerGroupRef.current.visible = showExpanded;

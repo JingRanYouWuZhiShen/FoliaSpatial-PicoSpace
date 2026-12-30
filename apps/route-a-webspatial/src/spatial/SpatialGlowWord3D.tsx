@@ -45,6 +45,10 @@ export interface SpatialGlowWordConfig {
     rotate: number;
     scale: number;
     passedRotate: number;
+    /** Structured choreography modes (swiss-arc / cross-axis) keep waiting words softly visible in place. */
+    waitingOpacity?: number;
+    waitingInPlace?: boolean;
+    activeScaleMul?: number;
 }
 
 export interface SpatialGlowWordDescriptor {
@@ -319,12 +323,18 @@ export const SpatialGlowWordPool3D: React.FC<SpatialGlowWordPool3DProps> = ({
             const { word, config, raster } = desc;
             const st = slotStatesRef.current[i];
 
-            const waitingOffsetX = config.x + Math.sin(config.y) * 100;
-            const waitingOffsetY = config.y + Math.cos(config.x) * 50;
-            const waitingRotDeg = enableWordRotation ? config.rotate + 20 : 0;
-            const waitingTiltX = flipAmp > 0 ? Math.cos(config.x * 0.37 + i) * flipAmp : 0;
-            const waitingTiltY = flipAmp > 0 ? Math.sin(config.y * 0.41 + i) * flipAmp : 0;
-            const activeTargetScale = Number.isNaN(config.scale) ? 1.5 : config.scale * GLOW_WORD_ACTIVE_SCALE;
+            const inPlace = Boolean(config.waitingInPlace);
+            const waitingTargetOpacity = config.waitingOpacity ?? 0;
+            const waitingTargetBlur = inPlace ? 1.5 : 8.5;
+            const waitingTargetScale = inPlace ? (config.scale || 1) * 0.96 : 0.5;
+            const waitingTargetZ = inPlace ? Math.max(zWaitingOffsetM, -0.045) : zWaitingOffsetM;
+            const waitingOffsetX = inPlace ? config.x : config.x + Math.sin(config.y) * 100;
+            const waitingOffsetY = inPlace ? config.y + 8 : config.y + Math.cos(config.x) * 50;
+            const waitingRotDeg = inPlace ? config.rotate : (enableWordRotation ? config.rotate + 20 : 0);
+            const waitingTiltX = !inPlace && flipAmp > 0 ? Math.cos(config.x * 0.37 + i) * flipAmp : 0;
+            const waitingTiltY = !inPlace && flipAmp > 0 ? Math.sin(config.y * 0.41 + i) * flipAmp : 0;
+            const activeMul = config.activeScaleMul ?? GLOW_WORD_ACTIVE_SCALE;
+            const activeTargetScale = Number.isNaN(config.scale) ? 1.5 : config.scale * activeMul;
             const passedTargetScale = config.scale || 1;
 
             let nextPhase: WordPhase = 'waiting';
@@ -355,13 +365,13 @@ export const SpatialGlowWordPool3D: React.FC<SpatialGlowWordPool3DProps> = ({
                 if (nextPhase === 'waiting') {
                     st.offX = waitingOffsetX;
                     st.offY = waitingOffsetY;
-                    st.offZ = zWaitingOffsetM;
-                    st.scale = 0.5;
+                    st.offZ = waitingTargetZ;
+                    st.scale = waitingTargetScale;
                     st.rotDeg = waitingRotDeg;
                     st.tiltXDeg = waitingTiltX;
                     st.tiltYDeg = waitingTiltY;
-                    st.opacity = 0;
-                    st.blurPx = 8.5;
+                    st.opacity = waitingTargetOpacity;
+                    st.blurPx = waitingTargetBlur;
                     st.colorMix = 0;
                     st.glowPeakOnExit = 0;
                 } else if (nextPhase === 'active') {
@@ -475,13 +485,13 @@ export const SpatialGlowWordPool3D: React.FC<SpatialGlowWordPool3DProps> = ({
 
                 st.offX = THREE.MathUtils.damp(st.offX, waitingOffsetX, 9.0, dt);
                 st.offY = THREE.MathUtils.damp(st.offY, waitingOffsetY, 9.0, dt);
-                st.offZ = THREE.MathUtils.damp(st.offZ, zWaitingOffsetM, 9.0, dt);
-                st.scale = THREE.MathUtils.damp(st.scale, 0.5, 9.0, dt);
+                st.offZ = THREE.MathUtils.damp(st.offZ, waitingTargetZ, 9.0, dt);
+                st.scale = THREE.MathUtils.damp(st.scale, waitingTargetScale, 9.0, dt);
                 st.rotDeg = THREE.MathUtils.damp(st.rotDeg, waitingRotDeg, 9.0, dt);
                 st.tiltXDeg = THREE.MathUtils.damp(st.tiltXDeg, waitingTiltX, 9.0, dt);
                 st.tiltYDeg = THREE.MathUtils.damp(st.tiltYDeg, waitingTiltY, 9.0, dt);
-                st.opacity = Math.max(0, st.opacity - dt / 0.28);
-                st.blurPx = Math.min(8.5, st.blurPx + (8.5 / 0.35) * dt);
+                st.opacity = THREE.MathUtils.damp(st.opacity, waitingTargetOpacity, 7.5, dt);
+                st.blurPx = THREE.MathUtils.damp(st.blurPx, waitingTargetBlur, 6.5, dt);
                 st.colorMix = Math.max(0, st.colorMix - dt / 0.25);
             }
 

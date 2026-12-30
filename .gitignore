@@ -5,6 +5,7 @@
 # --- Node / Vite / WebSpatial (Route A) ---
 node_modules/
 dist/
+dev-dist/
 dist-ssr/
 dist-webspatial/
 *.local
@@ -16,8 +17,14 @@ pnpm-debug.log*
 
 # --- PICO Spatial SDK / Android Studio / Gradle (Route B) ---
 .gradle/
+.kotlin/
 build/
 !apps/route-a-webspatial/build/
+apps/route-b-pico-spatial/app/src/main/assets/web/
+apps/route-b-pico-spatial/app/src/main/assets/*.zip
+apps/route-b-pico-spatial/app/src/main/assets/*.sha256
+apps/route-b-pico-spatial/app/libnode/
+release/
 captures/
 .externalNativeBuild/
 .cxx/
@@ -36,6 +43,7 @@ local.properties
 .DS_Store
 Thumbs.db
 Desktop.ini
+*.bak
 
 # --- Local Test Media & Secrets ---
 *.env

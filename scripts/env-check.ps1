@@ -5,30 +5,37 @@
 param()
 
 $ErrorActionPreference = "Continue"
-$DevToolsRoot = "F:\PicoSpacePro\DevTools"
+$DevToolsRoot = if ($env:DEVTOOLS) { $env:DEVTOOLS } elseif (Test-Path "F:\PicoSpacePro\DevTools") { "F:\PicoSpacePro\DevTools" } else { $null }
 
-# 强制当前会话的 Android / AVD / npm 缓存与临时目录指向 F 盘
-$env:ANDROID_HOME      = "$DevToolsRoot\Android\Sdk"
-$env:ANDROID_SDK_ROOT  = "$DevToolsRoot\Android\Sdk"
-$env:ANDROID_USER_HOME = "$DevToolsRoot\Android"
-$env:ANDROID_AVD_HOME  = "$DevToolsRoot\Android\avd"
-$env:npm_config_prefix = "$DevToolsRoot\npm-global"
-$env:npm_config_cache  = "$DevToolsRoot\npm-cache"
-$env:Path              = "$DevToolsRoot\npm-global;$DevToolsRoot\Android\Sdk\platform-tools;C:\Program Files\nodejs;" + $env:Path
+# 若本机存在隔离工具目录（默认 F:\PicoSpacePro\DevTools），优先绑定当前会话环境变量
+if ($DevToolsRoot) {
+    if (Test-Path "$DevToolsRoot\Android\Sdk") {
+        $env:ANDROID_HOME      = "$DevToolsRoot\Android\Sdk"
+        $env:ANDROID_SDK_ROOT  = "$DevToolsRoot\Android\Sdk"
+        $env:ANDROID_USER_HOME = "$DevToolsRoot\Android"
+        $env:ANDROID_AVD_HOME  = "$DevToolsRoot\Android\avd"
+    }
+    $env:npm_config_prefix = "$DevToolsRoot\npm-global"
+    $env:npm_config_cache  = "$DevToolsRoot\npm-cache"
+    $env:Path              = "$DevToolsRoot\npm-global;$DevToolsRoot\Android\Sdk\platform-tools;C:\Program Files\nodejs;" + $env:Path
+} elseif (Test-Path "C:\Program Files\nodejs") {
+    $env:Path              = "C:\Program Files\nodejs;" + $env:Path
+}
 
 function Find-Executable {
     param([string]$Name, [string[]]$FallbackPaths)
     foreach ($p in $FallbackPaths) {
-        if (Test-Path $p) { return $p }
+        if ($p -and $p -notmatch '^\\' -and (Test-Path $p)) { return $p }
     }
     $cmd = Get-Command $Name -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
     return $null
 }
 
+$displayRoot = if ($DevToolsRoot) { $DevToolsRoot } else { "系统默认环境变量 / PATH" }
 Write-Host "============================================================" -ForegroundColor Cyan
-Write-Host "  CyberMusicPlayer 环境与模拟器工具链自检 (F 盘隔离工具仓)" -ForegroundColor Cyan
-Write-Host "  工具根目录: $DevToolsRoot" -ForegroundColor DarkCyan
+Write-Host "  CyberMusicPlayer 环境与模拟器工具链自检" -ForegroundColor Cyan
+Write-Host "  工具根目录: $displayRoot" -ForegroundColor DarkCyan
 Write-Host "============================================================" -ForegroundColor Cyan
 
 # 1. Git 检测

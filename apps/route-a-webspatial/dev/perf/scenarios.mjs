@@ -42,6 +42,7 @@ const STYLES = [
     ['claddagh', 'Claddagh', 'DOM'],
     ['monet', 'Monet', 'DOM + 2D 画布'],
     ['pendolo', 'Pendolo', 'DOM + 2D 画布'],
+    ['tessera', '织象', 'DOM + 2D 画布'],
     ['cappella', 'Cappella', 'DOM'],
     ['diorama', '镜台', 'three.js'],
     ['still', 'Still', 'DOM，不画背景'],

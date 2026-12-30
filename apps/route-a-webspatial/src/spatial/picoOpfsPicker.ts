@@ -61,11 +61,14 @@ export async function writeFilesIntoOpfsFolder(
     const audioFiles = files.filter(f => f.type.startsWith('audio/') || AUDIO_EXT_REGEX.test(f.name));
     const lyricFiles = files.filter(f => LYRIC_EXT_REGEX.test(f.name));
 
+    const mirroredEntries: Array<{ relPath: string; blob: Blob }> = [];
+
     for (const file of files) {
         const rel = file.webkitRelativePath
             ? file.webkitRelativePath.split('/').slice(1).join('/') || file.name
             : file.name;
         await writeBlobToOpfsFile(targetDir, rel, file);
+        mirroredEntries.push({ relPath: rel, blob: file });
     }
 
     // 快捷挂载伴生歌词：仅选了 1 个歌词文件且当前只有 1 首音频（或传入了当前播放本地歌曲词干）时，自动镜像同名歌词
@@ -76,6 +79,7 @@ export async function writeFilesIntoOpfsFolder(
         const pairedName = `${options.activeLocalFileStem}${ext}`;
         if (pairedName.toLowerCase() !== lyricFile.name.toLowerCase()) {
             await writeBlobToOpfsFile(targetDir, pairedName, lyricFile);
+            mirroredEntries.push({ relPath: pairedName, blob: lyricFile });
         }
     } else if (audioFiles.length === 1 && lyricFiles.length === 1) {
         const audioStem = audioFiles[0].name.replace(/\.[^.]+$/, '');
@@ -83,9 +87,16 @@ export async function writeFilesIntoOpfsFolder(
         if (audioStem.toLowerCase() !== lyricStem.toLowerCase()) {
             const extMatch = lyricFiles[0].name.match(/\.[^.]+$/);
             const ext = extMatch ? extMatch[0] : '.lrc';
-            await writeBlobToOpfsFile(targetDir, `${audioStem}${ext}`, lyricFiles[0]);
+            const pairedRel = `${audioStem}${ext}`;
+            await writeBlobToOpfsFile(targetDir, pairedRel, lyricFiles[0]);
+            mirroredEntries.push({ relPath: pairedRel, blob: lyricFiles[0] });
         }
     }
+
+    // 异步镜像至 PICO 独立 APK 本机共享曲库，确保切换至 PICO 空间浏览器 360° VR 时曲目与歌词无缝共享
+    void import('./picoApkBridge')
+        .then(m => m.mirrorFilesToPicoSharedLibrary(mirroredEntries))
+        .catch(() => {});
 
     return targetDir;
 }

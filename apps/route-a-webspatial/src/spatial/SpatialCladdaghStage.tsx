@@ -1,10 +1,20 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { DEFAULT_CLADDAGH_TUNING, type Line } from '../types';
+import {
+    DEFAULT_CLADDAGH_TUNING,
+    type Line,
+    type SubtitleContentMode,
+    type SubtitleOverlayLayout,
+} from '../types';
 import type { VisualizerSharedProps } from '../components/visualizer/definition';
 import { useVisualizerRuntime } from '../components/visualizer/runtime';
 import { buildLineGraphemeTimeline, splitLyricGraphemes } from '../utils/lyrics/graphemeTiming';
+import { resolveLyricAlternateText } from '../utils/lyrics/alternateText';
+import {
+    DEFAULT_SUBTITLE_OVERLAY_LAYOUT,
+    getSubtitleOverlayRows,
+} from '../utils/lyrics/subtitleOverlayLayout';
 import {
     resolveThemeFontStack,
     resolveThemeFontWeight,
@@ -27,7 +37,6 @@ import {
     buildMeasuredSpacingInfo,
     normalizeReadableAngle,
 } from '../components/visualizer/claddagh/claddaghLayout';
-import { usePicoSpatialStore } from './usePicoSpatialStore';
 import {
     STAGE_PX_TO_METER,
     SpatialTextRasterCache,
@@ -35,27 +44,59 @@ import {
     type SpatialSingleLineRaster,
     type SpatialTextMaterialUniforms,
 } from './spatialLyricRaster';
-import { SpatialSubtitleOverlay3D } from './SpatialSubtitleOverlay3D';
 
 // src/spatial/SpatialCladdaghStage.tsx
-// 「回环 (claddagh)」原味 3D 舞台（4 槽位循环对象池 + 空闲帧下一句预热 + 无重影三通道贴图 + 下一句提示联动）：
+// 「回环 (claddagh)」原味 3D 舞台（4 槽位循环对象池 + 空闲帧下一句预热 + 无重影三通道贴图 + 环内同行下置副字幕）：
 // - 整首曲目全程复用 4 个固定环形行槽位 (slot = lineIndex & 3)，切句零 <mesh> 挂载卸载与零 ShaderMaterial 创建释放；
-// - 关闭「下一句提示」时同步隐去后半环提前浮现的待唱下一句，并严格截断超长邻句首尾绕回前半环的重叠。
+// - VR 下移除独立悬浮的平面副字幕遮挡，统一沿同一倾斜 3D 椭圆环在主歌词正下方同行展示缩小、微暗且带克制跟唱辉光的副字幕。
 
 const STAGE_Z = -2.55;
 const STAGE_CENTER_Y = 0.24;
-const SUBTITLE_ANCHOR = { position: [0, -0.10, -2.18] as [number, number, number] };
 const VIRTUAL_STAGE_W = 1120;
 const VIRTUAL_STAGE_H = 720;
 const BASE_RING_DEPTH_M = 0.66;
 const CLADDAGH_TRANSLATION_FONT_RATIO = 0.5;
+const DEFAULT_SUBTITLE_OVERLAY_OPACITY = 0.6;
 
 const RING_LINE_POOL_COUNT = 4;
 const MAX_GLYPHS_PER_RING_LINE = 60;
-const MAX_TRANS_GLYPHS_PER_RING_LINE = 60;
+const MAX_TRANS_GLYPHS_PER_RING_LINE = 96;
 const RING_SLOT_INDICES = [0, 1, 2, 3] as const;
 const GLYPH_SLOT_INDICES = Array.from({ length: MAX_GLYPHS_PER_RING_LINE }, (_, i) => i);
 const TRANS_SLOT_INDICES = Array.from({ length: MAX_TRANS_GLYPHS_PER_RING_LINE }, (_, i) => i);
+
+const HAS_READABLE_SUBTITLE_RE = /[\p{L}\p{N}]/u;
+
+const shouldPreferRomanizationSubtitle = (
+    subtitleOverlayLayout: SubtitleOverlayLayout | undefined,
+    subtitleContentMode: SubtitleContentMode | undefined,
+): boolean => {
+    if (subtitleOverlayLayout) {
+        const rows = getSubtitleOverlayRows(subtitleOverlayLayout);
+        if (rows.includes('romanization') && !rows.includes('translation')) {
+            return true;
+        }
+        if (subtitleOverlayLayout === DEFAULT_SUBTITLE_OVERLAY_LAYOUT && subtitleContentMode === 'romanization') {
+            return true;
+        }
+        return false;
+    }
+    return subtitleContentMode === 'romanization';
+};
+
+const resolveRingSubtitleText = (line: Line, preferRomanization: boolean): string => {
+    const raw = preferRomanization
+        ? resolveLyricAlternateText(line, 'romanization')
+        : (resolveLyricAlternateText(line, 'translation') ?? line.translation?.trim() ?? null);
+    const trimmed = raw?.trim() ?? '';
+    if (!trimmed || !HAS_READABLE_SUBTITLE_RE.test(trimmed)) {
+        return '';
+    }
+    if (trimmed === line.fullText.trim()) {
+        return '';
+    }
+    return trimmed;
+};
 
 const createAxisGradientTexture = (): THREE.CanvasTexture => {
     const w = 256;
@@ -128,9 +169,8 @@ export const SpatialCladdaghStage: React.FC<SpatialCladdaghStageProps> = ({
         lyricsFontScale = 1.0,
         subtitleFontScale = 1,
         subtitleOverlayOpacity,
-        subtitleOverlayBackground,
-        subtitleUpcomingLyricsBlur,
         hideTranslationSubtitle = false,
+        subtitleContentMode,
         subtitleOverlayLayout,
         audioBands,
         claddaghTuning = DEFAULT_CLADDAGH_TUNING,
@@ -139,19 +179,27 @@ export const SpatialCladdaghStage: React.FC<SpatialCladdaghStageProps> = ({
 
     const positionX = claddaghTuning.positionX ?? 0;
     const positionY = claddaghTuning.positionY ?? 0;
-    const showRingTranslation = claddaghTuning.showTranslation === true;
-    const translationFontStack = resolveThemeTranslationFontStack(subtitleTheme ?? theme);
+    // VR 下原位环形副字幕是回环舞台的原生副字幕呈现方式：只要未全局隐藏副字幕即启用（不受默认 false 的 claddaghTuning.showTranslation 限制）
+    const showRingTranslation = showText && !hideTranslationSubtitle;
+    const preferRomanization = useMemo(
+        () => shouldPreferRomanizationSubtitle(subtitleOverlayLayout, subtitleContentMode),
+        [subtitleOverlayLayout, subtitleContentMode],
+    );
+    const fontStack = resolveThemeFontStack(theme);
+    const translationFontStack = subtitleTheme
+        ? resolveThemeTranslationFontStack(subtitleTheme)
+        : fontStack;
     const translationFontWeight = resolveThemeFontWeight(subtitleTheme ?? theme, 600);
     const centerNormalTiltDeg = 90 - claddaghTuning.ellipseTiltDeg;
 
-    const { activeLine, recentCompletedLine, nextLines } = useVisualizerRuntime({
+    const { activeLine, recentCompletedLine } = useVisualizerRuntime({
         currentTime,
         currentLineIndex,
         lines,
     });
     const isChorus = activeLine?.isChorus ?? false;
 
-    const rasterCache = useMemo(() => new SpatialTextRasterCache(260), []);
+    const rasterCache = useMemo(() => new SpatialTextRasterCache(520), []);
     const axisTexture = useMemo(() => createAxisGradientTexture(), []);
     const sharedPlaneGeom = useMemo(() => new THREE.PlaneGeometry(1, 1), []);
 
@@ -185,11 +233,14 @@ export const SpatialCladdaghStage: React.FC<SpatialCladdaghStageProps> = ({
     const centerLineIndex = Math.max(-1, focusIndex);
     const [renderBaseIndex, setRenderBaseIndex] = useState(centerLineIndex);
 
-    const fontStack = resolveThemeFontStack(theme);
     const baseFontSize = Math.round(72 * lyricsFontScale);
     const fontWeight = resolveThemeFontWeight(theme, 700);
     const fontSpec = `${fontWeight} ${baseFontSize}px ${fontStack}`;
-    const translationFontPx = Math.max(14, Math.round(baseFontSize * CLADDAGH_TRANSLATION_FONT_RATIO * translationScale));
+    const safeSubtitleFontScale = Number.isFinite(subtitleFontScale) && subtitleFontScale > 0 ? subtitleFontScale : 1;
+    const translationFontPx = Math.max(
+        14,
+        Math.round(baseFontSize * CLADDAGH_TRANSLATION_FONT_RATIO * translationScale * safeSubtitleFontScale),
+    );
     const translationSpec = `${translationFontWeight} ${translationFontPx}px ${translationFontStack}`;
 
     const activeSpacingInfo = useMemo(() => {
@@ -251,7 +302,7 @@ export const SpatialCladdaghStage: React.FC<SpatialCladdaghStageProps> = ({
         if (!showText || Rx <= 0) return slots;
 
         const mainPadPx = Math.max(36, Math.ceil(baseFontSize * 0.65));
-        const transPadPx = Math.max(20, Math.ceil(translationFontPx * 0.55));
+        const transPadPx = Math.max(24, Math.ceil(translationFontPx * 0.64));
 
         for (const idx of lineIndicesToRender) {
             const line = lines[idx];
@@ -293,7 +344,7 @@ export const SpatialCladdaghStage: React.FC<SpatialCladdaghStageProps> = ({
             );
 
             let transGlyphs: PreparedRingTransGlyph[] = [];
-            const trText = showRingTranslation ? line.translation?.trim() : '';
+            const trText = showRingTranslation ? resolveRingSubtitleText(line, preferRomanization) : '';
             if (trText) {
                 const trRaw = splitLyricGraphemes(trText).slice(0, MAX_TRANS_GLYPHS_PER_RING_LINE).map(char => ({
                     char,
@@ -339,15 +390,16 @@ export const SpatialCladdaghStage: React.FC<SpatialCladdaghStageProps> = ({
         focusSpacingScale,
         claddaghTuning.letterSpacingOffset,
         showRingTranslation,
+        preferRomanization,
         translationSpec,
         translationLetterSpacingOffset,
     ]);
 
-    // 预热未来 2 句的字素贴图
+    // 预热未来 3 句的字素与环内副字幕贴图
     useEffect(() => {
         if (!showText || lines.length === 0) return;
         const mainPadPx = Math.max(36, Math.ceil(baseFontSize * 0.65));
-        const transPadPx = Math.max(20, Math.ceil(translationFontPx * 0.55));
+        const transPadPx = Math.max(24, Math.ceil(translationFontPx * 0.64));
         const base = Math.max(0, centerLineIndex);
 
         for (let step = 1; step <= 3; step += 1) {
@@ -363,8 +415,9 @@ export const SpatialCladdaghStage: React.FC<SpatialCladdaghStageProps> = ({
                     padPx: mainPadPx,
                 });
             }
-            if (showRingTranslation && nextLine.translation?.trim()) {
-                for (const ch of splitLyricGraphemes(nextLine.translation.trim()).slice(0, MAX_TRANS_GLYPHS_PER_RING_LINE)) {
+            const nextSubText = showRingTranslation ? resolveRingSubtitleText(nextLine, preferRomanization) : '';
+            if (nextSubText) {
+                for (const ch of splitLyricGraphemes(nextSubText).slice(0, MAX_TRANS_GLYPHS_PER_RING_LINE)) {
                     if (/^\s+$/.test(ch)) continue;
                     rasterCache.enqueueSingleLinePrewarm({
                         text: ch,
@@ -383,6 +436,7 @@ export const SpatialCladdaghStage: React.FC<SpatialCladdaghStageProps> = ({
         baseFontSize,
         fontSpec,
         showRingTranslation,
+        preferRomanization,
         translationFontPx,
         translationSpec,
         rasterCache,
@@ -752,12 +806,19 @@ export const SpatialCladdaghStage: React.FC<SpatialCladdaghStageProps> = ({
                 u.uSweepCenterU.value = -1;
             }
 
-            // 更新环上翻译字素槽位
+            // 更新环上副字幕字素槽位（与主歌词共轨倾斜、小一号且亮度克制）
             const transLen = transGlyphs.length;
-            const gapPx = baseFontSize * 0.62 * (1 + focusScaleRatio * 0.5) + translationFontPx * 0.8;
+            const gapPx = baseFontSize * 0.62 * (1 + focusScaleRatio * 0.5)
+                + translationFontPx * 0.82
+                + (line.isChorus ? baseFontSize * 0.14 : 0);
             const sungGlyphs = transLen > 0
                 ? getLinePlaybackProgress(glyphs, latestTime, ownRenderEnd) * transLen
                 : 0;
+            const subtitleOpacityScale = (subtitleOverlayOpacity !== undefined && Number.isFinite(subtitleOverlayOpacity))
+                ? (subtitleOverlayOpacity >= DEFAULT_SUBTITLE_OVERLAY_OPACITY
+                    ? 1 + (Math.min(1, subtitleOverlayOpacity) - DEFAULT_SUBTITLE_OVERLAY_OPACITY) * 0.45
+                    : Math.max(0.2, subtitleOverlayOpacity / DEFAULT_SUBTITLE_OVERLAY_OPACITY))
+                : 1;
 
             for (let i = 0; i < MAX_TRANS_GLYPHS_PER_RING_LINE; i += 1) {
                 const mesh = tMeshes[i];
@@ -810,7 +871,8 @@ export const SpatialCladdaghStage: React.FC<SpatialCladdaghStageProps> = ({
                 }
 
                 const sung = clamp(sungGlyphs - i, 0, 1);
-                const finalAlpha = opacity * (sung > 0 ? 0.55 + 0.3 * sung : 0.55) * mountEase;
+                const transAlphaFactor = Math.min(0.72, (0.36 + 0.28 * sung) * subtitleOpacityScale);
+                const finalAlpha = opacity * transAlphaFactor * mountEase;
                 if (finalAlpha <= 0.004) {
                     mesh.visible = false;
                     continue;
@@ -839,6 +901,11 @@ export const SpatialCladdaghStage: React.FC<SpatialCladdaghStageProps> = ({
                     1,
                 );
 
+                const baseGlow = line.isChorus
+                    ? (36 + bassPower * 24) * Math.pow(F, 1.5)
+                    : 24 * Math.pow(F, 2.0);
+                const currentGlowRadius = Math.min(16, baseGlow * 0.5);
+
                 workBodyCol.copy(primaryColObj).lerp(defaultHiColObj, sung);
                 const u = tMats[i].uniforms as SpatialTextMaterialUniforms;
                 if (u.uMap.value !== item.raster.texture) {
@@ -848,7 +915,11 @@ export const SpatialCladdaghStage: React.FC<SpatialCladdaghStageProps> = ({
                 u.uBodyColor.value.copy(workBodyCol);
                 u.uOpacity.value = finalAlpha;
                 u.uBlurPx.value = blurPx;
-                u.uGlowStrength.value = 0;
+                u.uGlowColor.value.copy(workBodyCol);
+                u.uGlowCoreColor.value.copy(workBodyCol);
+                u.uGlowStrength.value = currentGlowRadius > 0.5 ? 0.22 * sung * F : 0;
+                u.uGlowRadiusPx.value = currentGlowRadius;
+                u.uCoreStrength.value = 0;
                 u.uSweepCenterU.value = -1;
             }
         }
@@ -902,25 +973,6 @@ export const SpatialCladdaghStage: React.FC<SpatialCladdaghStageProps> = ({
                     </group>
                 ))}
             </group>
-
-            <SpatialSubtitleOverlay3D
-                showText={showText}
-                activeLine={activeLine}
-                recentCompletedLine={recentCompletedLine}
-                nextLines={nextLines}
-                theme={theme}
-                subtitleTheme={subtitleTheme}
-                lyricsFontScale={lyricsFontScale}
-                subtitleFontScale={subtitleFontScale}
-                subtitleOverlayOpacity={subtitleOverlayOpacity}
-                subtitleOverlayBackground={subtitleOverlayBackground}
-                subtitleUpcomingLyricsBlur={subtitleUpcomingLyricsBlur}
-                hideTranslationSubtitle={hideTranslationSubtitle}
-                subtitleOverlayLayout={subtitleOverlayLayout}
-                rasterCache={rasterCache}
-                currentTime={currentTime}
-                anchor={SUBTITLE_ANCHOR}
-            />
         </group>
     );
 };
