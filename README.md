@@ -1,7 +1,7 @@
 # Folia for PICO Space Pro (PICO OS 6 · WebXR & Standalone Port)
 
 ![License: GNU AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)
-![Version](https://img.shields.io/badge/Version-v0.8.9-informational.svg)
+![Version](https://img.shields.io/badge/Version-v0.9.0-informational.svg)
 
 > **非官方社区移植声明（Unofficial Port Notice）**：本项目是基于开源音乐播放器 **[Folia (`chthollyphile/folia-major`)](https://github.com/chthollyphile/folia-major)** 进行二次开发的 **非官方 PICO Space Pro (PICO OS 6) 空间移植版**，与原项目作者无官方隶属关系。遇到与 PICO 头显、WebXR 全景舞台或独立 APK 安装包相关的问题，**请在本仓库提交 Issue，切勿前往上游原仓库反馈以免打扰原作者**。
 
@@ -82,7 +82,7 @@ CyberMusicPlayer/
    ```powershell
    .\scripts\build-pico-apk.cmd
    ```
-   生成产物位于：`release\FoliaSpatial-PicoSpace-v0.8.9-release.apk`。
+   生成产物位于：`release\FoliaSpatial-PicoSpace-v0.9.0-release.apk`。
 2. 连接 PICO Space 头显或启动模拟器后，一键安装并在 PICO 空间浏览器拉起网页应用：
    ```powershell
    .\scripts\build-pico-apk.cmd install
@@ -114,7 +114,7 @@ CyberMusicPlayer/
 
 本项目谨向 **[Folia (`chthollyphile/folia-major`)](https://github.com/chthollyphile/folia-major)** 原作者及所有贡献者致以诚挚感谢。Folia 原有的播放器架构、UI 套件、动态歌词渲染器、音频管线及内置视觉资源的版权与设计均归属上游原作者及对应贡献者。
 
-根据 **GNU AGPL-3.0 第 5 条** 关于传达修改后源码的声明要求，本衍生仓库相对于上游 Folia（自 v0.8.2 起并持续迭代至 **v0.8.9**）在 2026 年所做的主要修改包括：
+根据 **GNU AGPL-3.0 第 5 条** 关于传达修改后源码的声明要求，本衍生仓库相对于上游 Folia（自 v0.8.2 起并持续迭代至 **v0.9.0**）在 2026 年所做的主要修改包括：
 
 1. **PICO OS 6 / WebXR 3D 全景舞台与 MR 空间适配**（`apps/route-a-webspatial/src/spatial/` 等）：新增 VR / MR 双环境全景舞台、**12 套**原生 3D 空间歌词舞台（镜台防晕动连续运镜、时计、织象、静止、倾诉、流光、云阶、回环、莫奈、绘光、群唱、心象）、4 套 3D 全景空间背景、底部三段式空间播控胶囊（支持眼动注视 + 双指捏合与 6DoF 射线）以及原生 `设置 → 界面 → 空间` 配置页。
 2. **新增独立歌词样式与素材扩展**：新增 **「织象 (`tessera`)」** 零重叠无扫光跳字样式（2D & VR 3D，含 `微弧满版 / 纵横十字 / 自由星云` 3 模式轮换与 LRC 自动分词回退）；扩充 **「群唱 (`cappella`)」** 内置 AI 头像（`avatar18–29`）与表情包（11 张透明贴纸），原版「流光」「心象」「时计」保持完整独立。

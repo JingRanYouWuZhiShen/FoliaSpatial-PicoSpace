@@ -215,7 +215,12 @@ const CameraRig: React.FC<CameraRigProps> = ({
         [resolved, motion.subMode]
     );
     const placement = useMemo(
-        () => getDioramaTextPlacement(resolved?.localIndex ?? 0, resolved?.segment.seed, motion.weaveScale),
+        () => getDioramaTextPlacement(
+            resolved?.localIndex ?? 0,
+            resolved?.segment.seed,
+            motion.weaveScale,
+            resolved?.segment.lines,
+        ),
         [resolved, motion.weaveScale]
     );
 

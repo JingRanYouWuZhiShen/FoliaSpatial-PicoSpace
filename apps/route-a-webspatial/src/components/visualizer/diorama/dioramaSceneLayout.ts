@@ -52,7 +52,12 @@ export const buildDioramaVisibleLines = (
         const resolved = resolveGlobal(sequencer, i);
         if (!resolved || !resolved.line) continue;
         const { frame } = resolved;
-        const placement = getDioramaTextPlacement(resolved.localIndex, resolved.segment.seed, weaveScale);
+        const placement = getDioramaTextPlacement(
+            resolved.localIndex,
+            resolved.segment.seed,
+            weaveScale,
+            resolved.segment.lines,
+        );
         const position = {
             x: frame.position.x + frame.right.x * placement.offsetR + frame.up.x * placement.offsetU,
             y: frame.position.y + frame.right.y * placement.offsetR + frame.up.y * placement.offsetU,
@@ -123,7 +128,7 @@ export const buildDioramaParticleClusters = (
         const resolved = resolveGlobal(sequencer, i);
         if (!resolved) continue;
         const { frame, localIndex, segment } = resolved;
-        const placement = getDioramaTextPlacement(localIndex, segment.seed, motion.weaveScale);
+        const placement = getDioramaTextPlacement(localIndex, segment.seed, motion.weaveScale, segment.lines);
         const shot = getDioramaShot(localIndex, segment.lines, segment.seed, motion.subMode);
         buildFormation(localIndex, segment.seed, shot, frame, placement, particleScale).forEach((piece, slot) => {
             result.push({

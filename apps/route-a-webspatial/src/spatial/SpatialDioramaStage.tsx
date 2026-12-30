@@ -351,7 +351,12 @@ export const SpatialDioramaStage: React.FC<SpatialDioramaStageProps> = ({
     );
     const placement = useMemo(
         () => (resolved
-            ? getDioramaTextPlacement(resolved.localIndex, resolved.segment.seed, motionParams.weaveScale)
+            ? getDioramaTextPlacement(
+                resolved.localIndex,
+                resolved.segment.seed,
+                motionParams.weaveScale,
+                resolved.segment.lines,
+            )
             : null),
         [resolved, motionParams.weaveScale],
     );

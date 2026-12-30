@@ -48,7 +48,11 @@
 @layer base {
   button,
   a,
+  summary,
+  label,
   [role="button"],
+  [role="link"],
+  [role="checkbox"],
   [role="tab"],
   [role="menuitem"],
   [role="option"],

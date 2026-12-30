@@ -1303,11 +1303,11 @@ export const SpatialFoliaChrome3D: React.FC<SpatialFoliaChrome3DProps> = ({
         if (phase === 'end') {
             setIsOrbDragging(false);
             const g = orbGestureRef.current;
-            // 短按 ◎ (< 0.044 rad ≈ 2.5°)：兼容扣扳机/捏合手腕微沉；收起态直接展开播控栏，展开态脉冲唤醒右侧 —，420ms 内双击一键归零回正
-            if (g.isOrbMesh && g.maxDeltaRad < 0.044 && nowMs - g.startMs < 560) {
+            // 短按 ◎ (< 0.056 rad ≈ 3.2°)：兼容裸手双指捏合微颤与从容松手节奏；收起态直接展开播控栏，展开态脉冲唤醒右侧 —，460ms 内双击一键归零回正
+            if (g.isOrbMesh && g.maxDeltaRad < 0.056 && nowMs - g.startMs < 820) {
                 barPoseTargetRef.current.yaw = g.startYaw;
                 barPoseTargetRef.current.pitch = g.startPitch;
-                if (nowMs - lastOrbTapAtMsRef.current < 420) {
+                if (nowMs - lastOrbTapAtMsRef.current < 460) {
                     lastOrbTapAtMsRef.current = 0;
                     barPoseTargetRef.current.yaw = INITIAL_BAR_YAW;
                     barPoseTargetRef.current.pitch = INITIAL_BAR_PITCH;

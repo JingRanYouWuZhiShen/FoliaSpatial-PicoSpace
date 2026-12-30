@@ -8,7 +8,11 @@
 const INTERACTIVE_SELECTOR = [
     'button',
     'a[href]',
+    'summary',
+    'label',
     '[role="button"]',
+    '[role="link"]',
+    '[role="checkbox"]',
     '[role="tab"]',
     '[role="menuitem"]',
     '[role="option"]',
@@ -18,12 +22,12 @@ const INTERACTIVE_SELECTOR = [
 
 const EXCLUDED_SELECTOR = 'canvas, input[type="range"], [data-no-xr-tap-assist="true"]';
 
-/** 允许手柄扣扳机 / 裸手捏合期间的最大抖动像素半径（小于 PanelHandle 左滑 56px 阈值） */
-const XR_TAP_MAX_DRIFT_PX = 34;
+/** 允许手柄扣扳机 / 裸手捏合期间的最大抖动像素半径（兼容裸手射线捏合 2° 下沉偏移，且小于 PanelHandle 左滑 56px 阈值） */
+const XR_TAP_MAX_DRIFT_PX = 48;
 /** 允许松开位置相对按钮矩形外扩的容差边距 */
-const XR_TAP_RECT_PADDING_PX = 24;
-/** 普通点按最大时长（需小于槽位长按自定义浮层 680ms 阈值，避免把长按误判为单击） */
-const XR_TAP_MAX_DURATION_MS = 520;
+const XR_TAP_RECT_PADDING_PX = 30;
+/** 普通点按最大时长（兼容裸手从容捏合松开节奏，且小于槽位长按自定义浮层 680ms 阈值） */
+const XR_TAP_MAX_DURATION_MS = 640;
 /** 等待原生合成 click 到达的宽限窗口（原生 touchend -> click 在同帧同步或数毫秒内完成） */
 const NATIVE_CLICK_WAIT_MS = 28;
 
@@ -55,6 +59,7 @@ export const installXrTouchTapBridge = (): (() => void) => {
     if (typeof window === 'undefined') return () => {};
 
     let active: ActiveTapCandidate | null = null;
+    let pendingTargetBtn: HTMLElement | null = null;
     let lastNativeClickAtMs = 0;
     let lastNativeClickTarget: EventTarget | null = null;
     let pendingTimer: number | null = null;
@@ -64,6 +69,7 @@ export const installXrTouchTapBridge = (): (() => void) => {
             window.clearTimeout(pendingTimer);
             pendingTimer = null;
         }
+        pendingTargetBtn = null;
     };
 
     const onClickCapture = (ev: MouseEvent) => {
@@ -123,11 +129,21 @@ export const installXrTouchTapBridge = (): (() => void) => {
         active = null;
     };
 
-    const onScrollCapture = () => {
-        if (active) {
+    const isAncestorScroller = (scrollTarget: EventTarget | null, el: HTMLElement | null): boolean => {
+        if (!el || !scrollTarget) return false;
+        if (scrollTarget === window || scrollTarget === document) return true;
+        return scrollTarget instanceof Node && scrollTarget.contains(el);
+    };
+
+    const onScrollCapture = (ev: Event) => {
+        // 仅当目标按钮所在的父级滚动容器真正发生滚动时才作废点按；
+        // 彻底避免后台自动滚动的同步歌词列表或无关区域滚动误杀当前手势点击！
+        if (active && isAncestorScroller(ev.target, active.buttonEl)) {
             active.aborted = true;
         }
-        clearPendingTimer();
+        if (pendingTargetBtn && isAncestorScroller(ev.target, pendingTargetBtn)) {
+            clearPendingTimer();
+        }
     };
 
     const onPointerUpCapture = (ev: PointerEvent) => {
@@ -162,8 +178,10 @@ export const installXrTouchTapBridge = (): (() => void) => {
         const targetBtn = candidate.buttonEl;
 
         clearPendingTimer();
+        pendingTargetBtn = targetBtn;
         pendingTimer = window.setTimeout(() => {
             pendingTimer = null;
+            pendingTargetBtn = null;
             // 若浏览器原生 click 已经触发，绝不重复派发
             if (lastNativeClickAtMs >= candidate.startMs - 4) {
                 return;

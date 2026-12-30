@@ -34,12 +34,15 @@
 
 import { DEFAULT_DIORAMA_TUNING, type DioramaTuning, type Line, type Theme } from '../../../types';
 
-/** Distance advanced along the path per lyric line. */
+/** Nominal 3D step spacing per lyric line (used by corridor/mote window sizing). */
 export const DIORAMA_STEP_DISTANCE = 9;
-/** Max heading yaw / pitch (radians) the path bends by. Bounded so the corridor winds scenically while
- * always keeping forward motion (cos(0.92) >= 0.60, never a switchback). */
-export const DIORAMA_MAX_YAW = 0.92;
-export const DIORAMA_MAX_PITCH = 0.46;
+/** Forward depth advance along each frame's heading; pairs with lateral tail-to-head relay step (~2.0) to span ~8.6-9.0 units. */
+export const DIORAMA_FORWARD_STEP = 8.35;
+/** Average lateral relay drift per step used when extending tunnel/mote frames past the first/last lyric line. */
+export const DIORAMA_RELAY_EXTENSION_R = 1.85;
+/** Max heading yaw / pitch (radians) the path bends by. Restrained low-frequency arcs prevent S/Z corridor whipping. */
+export const DIORAMA_MAX_YAW = 0.54;
+export const DIORAMA_MAX_PITCH = 0.26;
 /** Distance the camera trails behind the read-head (its hero framing distance). Below the step distance
  * so a line is passed once its move completes rather than staying stacked in front. */
 export const DIORAMA_HERO_DISTANCE = 5.2;
@@ -56,13 +59,13 @@ export const DIORAMA_DIST_AMP = 0.28;
 /** If the camera falls this far behind its pose (a seek jumps the read-head many lines), snap instead
  * of flying across the whole song to catch up. */
 export const DIORAMA_SNAP_DISTANCE = 34;
-/** Per-line lyric text transform bounds (see getDioramaTextPlacement): lateral/vertical offset off the
- * path centerline, in-plane roll, slight yaw, and the off-centre compositional look offset. */
-export const DIORAMA_TEXT_OFFSET_R = 1.8;
-export const DIORAMA_TEXT_OFFSET_U = 1.2;
-export const DIORAMA_TEXT_ROLL = 0.2;
-export const DIORAMA_TEXT_YAW = 0.16;
-export const DIORAMA_TEXT_LOOK = 1.1;
+/** Per-line lyric text transform bounds (see getDioramaTextPlacement): restrained micro-stagger on top of
+ * the path's tail-to-head relay, coordinated mutual roll/yaw docking, and smooth compositional look offset. */
+export const DIORAMA_TEXT_OFFSET_R = 0.85;
+export const DIORAMA_TEXT_OFFSET_U = 0.95;
+export const DIORAMA_TEXT_ROLL = 0.16;
+export const DIORAMA_TEXT_YAW = 0.20;
+export const DIORAMA_TEXT_LOOK = 0.45;
 /** Shape lifecycle distances (world units from the camera): born out of the haze between FADE_IN_END ->
  * FADE_IN_START, and dissolved between DISSOLVE_START -> DISSOLVE_END as the camera closes in, so a
  * near pass never shows a mesh clipping through the lens. */
@@ -216,47 +219,82 @@ const DEFAULT_FRAME: DioramaFrame = {
     up: { x: 0, y: 1, z: 0 },
 };
 
+const RTL_SCRIPT_RE = /[\u0591-\u07FF\uFB1D-\uFDFD\uFE70-\uFEFC]/;
+const INTERLUDE_DOTS_RE = /^(\.{2,}|…+|\s)+$/;
+
 /**
- * Build the whole corridor once for a song: a turtle walks forward one step per line while its heading
- * yaws/pitches by bounded seeded oscillations. The heading's forward (-z) component stays negative, so
- * the path always advances. Each line then gets a local frame from the travel tangent (right = travel x
- * world-up so it matches the text's left-to-right reading direction; up completes the frame).
+ * Pure, canvas-free estimate of a lyric line's fitted world half-width at hero distance and reading
+ * direction (+1 LTR, -1 RTL). Drives tail-to-head staggered relay stepping so the start of line i+1
+ * lands naturally near the end of line i instead of snapping back in a typewriter Z-zigzag.
  */
-export const buildDioramaPath = (count: number, seed?: string | number): DioramaFrame[] => {
+export const estimateDioramaLineRelayMetrics = (
+    line: Line | undefined,
+): { halfWidth: number; dirSign: 1 | -1 } => {
+    const text = line?.fullText?.trim() ?? '';
+    if (!text || INTERLUDE_DOTS_RE.test(text)) {
+        return { halfWidth: 1.45, dirSign: 1 };
+    }
+    const dirSign: 1 | -1 = RTL_SCRIPT_RE.test(text) ? -1 : 1;
+    let emSum = 0;
+    for (let i = 0; i < text.length; i += 1) {
+        const code = text.charCodeAt(i);
+        if (code <= 0x20) emSum += 0.30;
+        else if (code <= 0x024f) emSum += 0.55;
+        else emSum += 1.0;
+    }
+    // LINE_FONT_SIZE = 0.62 -> halfWidth ~ emSum * 0.31, clamped to hero frame-fit ceiling (~2.08).
+    return {
+        halfWidth: clamp(emSum * 0.31, 0.82, 2.08),
+        dirSign,
+    };
+};
+
+/**
+ * Build the whole corridor once for a song: each line gets a smooth, low-frequency viewing frame
+ * (forward/right/up), while consecutive anchor positions step forward AND diagonally along the reading
+ * flow (`stepR`, `stepU`) so the previous line's tail hands off directly near the next line's head
+ * (staggered relay / hinged corner docking) without sharp Z-shaped return whips.
+ */
+export const buildDioramaPath = (
+    count: number,
+    seed?: string | number,
+    lines?: readonly Line[],
+): DioramaFrame[] => {
     const base = hashSeed(seed);
     const n = Math.max(count, 1);
 
-    // One extra position so the last real line still has a forward tangent (positions[i+1] - positions[i]).
-    const positions: DioramaVec[] = [];
+    const frames: DioramaFrame[] = [];
     let pos: DioramaVec = { x: 0, y: 0, z: 0 };
-    for (let i = 0; i <= n; i += 1) {
-        positions.push({ ...pos });
+    for (let i = 0; i < n; i += 1) {
         const yaw = DIORAMA_MAX_YAW * (
-            Math.sin(i * 0.42 + base * 0.017) * 0.52
-            + Math.sin(i * 0.19 + base * 0.041 + 1.3) * 0.32
-            + Math.sin(i * 0.71 + base * 0.073 + 2.6) * 0.16
+            Math.sin(i * 0.20 + base * 0.017) * 0.65
+            + Math.sin(i * 0.085 + base * 0.041 + 1.3) * 0.35
         );
         const pitch = DIORAMA_MAX_PITCH * (
-            Math.sin(i * 0.34 + base * 0.029 + 0.7) * 0.68
-            + Math.sin(i * 0.16 + base * 0.053 + 2.1) * 0.32
+            Math.sin(i * 0.17 + base * 0.029 + 0.7) * 0.68
+            + Math.sin(i * 0.075 + base * 0.053 + 2.1) * 0.32
         );
         const cp = Math.cos(pitch);
-        const dir: DioramaVec = { x: Math.sin(yaw) * cp, y: Math.sin(pitch), z: -Math.cos(yaw) * cp };
-        pos = {
-            x: pos.x + dir.x * DIORAMA_STEP_DISTANCE,
-            y: pos.y + dir.y * DIORAMA_STEP_DISTANCE,
-            z: pos.z + dir.z * DIORAMA_STEP_DISTANCE,
-        };
-    }
-
-    const frames: DioramaFrame[] = [];
-    for (let i = 0; i < n; i += 1) {
-        const forward = vnorm(vsub(positions[i + 1], positions[i]));
-        // right = forward x worldUp gives +x for a -z forward, matching the text's reading direction.
-        // (pitch is bounded well under 90deg, so forward is never parallel to worldUp - cross is stable.)
+        const forward = vnorm({ x: Math.sin(yaw) * cp, y: Math.sin(pitch), z: -Math.cos(yaw) * cp });
         const right = vnorm(vcross(forward, WORLD_UP));
         const up = vnorm(vcross(right, forward));
-        frames.push({ position: positions[i], forward, right, up });
+
+        frames.push({ position: { ...pos }, forward, right, up });
+
+        const curM = estimateDioramaLineRelayMetrics(lines?.[i]);
+        const nextM = estimateDioramaLineRelayMetrics(lines?.[i + 1]);
+        // Modulate between closer 3D dihedral hinge corners (0.42) and flowing tail-to-head relays (0.72)
+        const hingeWave = 0.5 + 0.5 * Math.sin(i * 1.15 + base * 0.023);
+        const relayFactor = 0.42 + 0.30 * hingeWave;
+        const stepR = curM.dirSign * (curM.halfWidth + nextM.halfWidth) * relayFactor;
+        const stepU = (0.40 + 0.22 * seededUnit(base + i * 13 + 5))
+            * Math.sin(i * 0.62 + base * 0.031);
+
+        pos = {
+            x: pos.x + forward.x * DIORAMA_FORWARD_STEP + right.x * stepR + up.x * stepU,
+            y: pos.y + forward.y * DIORAMA_FORWARD_STEP + right.y * stepR + up.y * stepU,
+            z: pos.z + forward.z * DIORAMA_FORWARD_STEP + right.z * stepR + up.z * stepU,
+        };
     }
     return frames;
 };
@@ -287,20 +325,25 @@ export const composeLocal = (frame: DioramaFrame, right: number, up: number, dep
 });
 
 /**
- * Lateral truck offset (along the frame's right) so the camera follows the sung word along a line. A
- * SMOOTH saturating curve (tanh), not a hard clamp: a short line that fits the frame saturates quickly
- * (only a gentle follow); a long line follows further to keep the sung word framed - with no derivative
- * kink at the limit (a hard clamp corner is what reads as jerky).
+ * Lateral truck offset (along the frame's right) so the camera follows the sung word along a line.
+ * Short/medium lines that already fit comfortably inside the safe frame use only a gentle ~22% breathing
+ * glide (avoiding full-width typewriter panning and snap-back), while long lines smoothly expand follow
+ * range via tanh so the active word always stays framed with zero derivative kink.
  */
 export const resolveReadHeadTruck = (
     wordProgress: number,
     trackWidth: number,
     visibleHalfWidth: number
 ): number => {
-    if (trackWidth <= 0) return 0;
+    if (trackWidth <= 0 || visibleHalfWidth <= 0) return 0;
+    const halfTrack = trackWidth * 0.5;
     const wordOffset = (clamp01(wordProgress) - 0.5) * trackWidth;
-    const allowed = Math.max(Math.abs(visibleHalfWidth - trackWidth / 2), 0.001);
-    return allowed * Math.tanh(wordOffset / allowed);
+    const gentleFollow = Math.min(halfTrack * 0.22, visibleHalfWidth * 0.16);
+    const overflowFollow = Math.max(0, halfTrack - visibleHalfWidth * 0.68);
+    const allowed = gentleFollow + overflowFollow;
+    if (allowed <= 0.001) return 0;
+    const followGain = overflowFollow > 0 ? 0.84 : 0.24;
+    return allowed * Math.tanh((wordOffset * followGain) / allowed);
 };
 
 // ─── Free per-line text placement ──────────────────────────────────────────────────────────────
@@ -321,29 +364,63 @@ export interface DioramaTextPlacement {
 }
 
 /**
- * Where and how a lyric line sits relative to its path frame. Low-frequency sines of the index keep
- * consecutive lines flowing (the weave reads as intentional layout) with a seeded per-line jitter on
- * top; scale/roll/yaw/look are per-line seeded. All variety scales with `weave` (sub-mode/slider) and
- * is deterministic per line/seed. weave=0 collapses to a centered, straight, uniform layout.
+ * Staged relay & mutually-angled docking placement relative to each line's path frame:
+ * - Alternating vertical stagger (`offsetU`) gives clean breathing room where line i's tail meets line i+1's head;
+ * - Smoothly alternates between **3D Dihedral / Chevron Mutual Tilt Docking** (adjacent lines tilt toward
+ *   their shared meeting corner in yaw & roll like a 3D folding screen) and **Oblique Stepping-Stone Relay**
+ *   (tail reaches deeper along the corridor toward the next line's head while sloping smoothly into its height);
+ * - Coherent phrase-level `lookR` eliminates abrupt horizontal camera-aim flips between lines.
+ * `weave = 0` collapses cleanly to a centered, level, uniform layout.
  */
 export const getDioramaTextPlacement = (
     lineIndex: number,
     seed: string | number | undefined,
-    weave = 1
+    weave = 1,
+    lines?: readonly Line[],
 ): DioramaTextPlacement => {
     const base = hashSeed(seed);
     const i = Math.max(lineIndex, 0);
-    const jitterR = (seededUnit(base + i * 11 + 2) - 0.5) * 0.6;
-    const jitterU = (seededUnit(base + i * 11 + 4) - 0.5) * 0.6;
-    const wanderR = Math.sin(i * 0.47 + base * 0.019) * 0.7 + jitterR;
-    const wanderU = Math.sin(i * 0.29 + base * 0.027 + 0.9) * 0.7 + jitterU;
+    const { dirSign } = estimateDioramaLineRelayMetrics(lines?.[i]);
+    const pairSign = i % 2 === 0 ? 1 : -1;
+
+    const jitterR = (seededUnit(base + i * 11 + 2) - 0.5) * 0.24;
+    const wanderR = Math.sin(i * 0.42 + base * 0.019) * 0.44 + jitterR;
+
+    // Deliberate vertical stagger between even/odd docked neighbours so angled tails & heads never collide
+    const staggerU = pairSign * (0.30 + 0.14 * seededUnit(base + i * 11 + 4));
+    const phraseU = Math.sin(i * 0.31 + base * 0.027 + 0.9) * 0.48;
+    const wanderU = staggerU + phraseU;
+
+    const dockMode = Math.sin(i * 0.48 + base * 0.037);
+    const yawMag = 0.46 + 0.48 * seededUnit(base + i * 11 + 7);
+    const rollMag = 0.42 + 0.48 * seededUnit(base + i * 11 + 6);
+
+    let yawUnit: number;
+    let rollUnit: number;
+    if (dockMode >= -0.1) {
+        // Mutual Tilt Docking (相互倾斜对接): adjacent lines fold toward their shared meeting vertex
+        // in 3D yaw (open-book / folding-screen hinge) and chevron arch/valley roll
+        const archPolarity = Math.sin(Math.floor(i / 2) * 1.37 + base * 0.021) >= 0 ? 1 : -1;
+        yawUnit = pairSign * dirSign * yawMag;
+        rollUnit = pairSign * archPolarity * rollMag;
+    } else {
+        // Oblique Stepping-Stone Relay (错位顺接): tail angles deeper toward next line's head
+        // while in-plane roll follows the corridor's vertical relay slope
+        const slopeDir = Math.cos(i * 0.62 + base * 0.031) >= 0 ? 1 : -1;
+        yawUnit = dirSign * yawMag * 0.88;
+        rollUnit = dirSign * slopeDir * rollMag * 0.78;
+    }
+
+    const smoothLook = Math.sin(i * 0.36 + base * 0.043) * 0.78
+        + (seededUnit(base + i * 11 + 8) - 0.5) * 0.22;
+
     return {
         offsetR: wanderR * DIORAMA_TEXT_OFFSET_R * weave,
         offsetU: wanderU * DIORAMA_TEXT_OFFSET_U * weave,
-        scale: 0.82 + seededUnit(base + i * 11 + 5) * 0.46,
-        roll: (seededUnit(base + i * 11 + 6) - 0.5) * 2 * DIORAMA_TEXT_ROLL * weave,
-        yaw: (seededUnit(base + i * 11 + 7) - 0.5) * 2 * DIORAMA_TEXT_YAW * weave,
-        lookR: (seededUnit(base + i * 11 + 8) - 0.5) * 2 * DIORAMA_TEXT_LOOK * weave,
+        scale: 0.86 + seededUnit(base + i * 11 + 5) * 0.34,
+        roll: rollUnit * DIORAMA_TEXT_ROLL * weave,
+        yaw: yawUnit * DIORAMA_TEXT_YAW * weave,
+        lookR: smoothLook * DIORAMA_TEXT_LOOK * weave,
     };
 };
 
@@ -600,18 +677,17 @@ export const resolveShotOffset = (kind: DioramaShotKind, ctx: DioramaShotContext
             up = lift + 1.7 * e;
             break;
         case 'orbit': {
-            // Arc around the line at a near-constant distance so the ring formation sweeps across behind
-            // the centered text - the clearest "camera moving through a 3D world" move.
-            const theta = dir * 0.55 * (2 * e - 1);
+            // Smooth forward-flowing 3D orbital arc (moderated lateral span eliminates line-switch snap-back)
+            const flowDir = dir > 0 ? 1 : 0.65;
+            const theta = flowDir * 0.34 * (2 * e - 1);
             right = hero * Math.sin(theta);
             back = hero * Math.cos(theta);
             up = lift + 0.4;
             break;
         }
         case 'track':
-            // Slide with the sung word (the read-head already trucks with it) while leaning out to a
-            // slight profile angle mid-line, so the colonnade streaks past - a dolly tracking shot.
-            right = dir * hero * 0.34 * Math.sin(Math.PI * clamp01(ctx.wordProgress));
+            // Gentle dolly tracking glide returning cleanly to 0 at both line ends
+            right = dir * hero * 0.22 * Math.sin(Math.PI * clamp01(ctx.wordProgress));
             back = hero * 1.06;
             up = lift + 0.12;
             break;
@@ -625,44 +701,39 @@ export const resolveShotOffset = (kind: DioramaShotKind, ctx: DioramaShotContext
             break;
         }
         case 'swell': {
-            // A long sustained note: a slow grand glide that blooms over the whole note - a gentle arc
-            // while craning up and easing back, the "held breath" move.
-            const theta = dir * 0.4 * e;
-            right = hero * Math.sin(theta) * 1.1;
+            // A long sustained note: a slow grand glide that blooms over the whole note
+            const theta = 0.28 * Math.sin(Math.PI * e * 0.85) * (dir > 0 ? 1 : -0.5);
+            right = hero * Math.sin(theta);
             back = hero * (1.0 + 0.35 * e);
             up = lift + 1.2 * e + 0.3;
             break;
         }
         case 'spiral': {
-            // A rising corkscrew: arc sideways like an orbit while climbing from below the line to above
-            // it - the helix formation wraps past behind the text as the camera coils up.
-            const theta = dir * 0.7 * (2 * e - 1);
-            right = hero * Math.sin(theta) * 0.85;
+            // Rising corkscrew biased along forward relay flow to prevent reverse horizontal whips
+            const theta = (dir > 0 ? 1 : 0.6) * 0.38 * (2 * e - 1);
+            right = hero * Math.sin(theta) * 0.82;
             back = hero * (1.05 - 0.1 * e);
             up = lift - 0.8 + 2.4 * e;
             break;
         }
         case 'pendulum': {
-            // A hanging-camera swing: sweep across the line while dipping through the bottom of the arc
-            // at mid-line, high at both ends - reads as a cable-cam pass under the canopy formation.
-            right = dir * hero * 0.45 * (2 * e - 1);
+            // Hanging cable-cam pass dipping gracefully at mid-line with restrained lateral swing
+            right = (dir > 0 ? 1 : 0.6) * hero * 0.26 * (2 * e - 1);
             up = lift + 0.9 - 0.9 * Math.sin(Math.PI * e);
             back = hero * 1.02;
             break;
         }
         case 'flyby': {
-            // A close lateral fly-past: start off to one side slightly ahead, cross the line's face
-            // closer than the hero distance, exit the other side - the rail formation streaks by.
-            right = dir * hero * (0.7 - 1.4 * e);
-            back = hero * (0.78 + 0.12 * Math.sin(Math.PI * e));
+            // Close forward-flowing pass across the line's face (avoids right-to-left reverse Z-whip)
+            right = hero * (-0.34 + 0.72 * e) * (dir > 0 ? 1 : 0.65);
+            back = hero * (0.80 + 0.12 * Math.sin(Math.PI * e));
             up = lift + 0.05;
             break;
         }
         case 'arc': {
-            // A wide, graceful lateral arc that swings out past the line and back, staying frontal and
-            // composed - broader and gentler than an orbit, the elegant "sweep" move.
-            const theta = dir * 0.5 * Math.sin(Math.PI * e);
-            right = hero * Math.sin(theta) * 1.3;
+            // Wide, graceful lateral arc returning smoothly to 0 at line end
+            const theta = dir * 0.36 * Math.sin(Math.PI * e);
+            right = hero * Math.sin(theta) * 1.15;
             back = hero * (1.05 + 0.12 * (1 - Math.cos(theta)));
             up = lift + 0.5 * Math.sin(Math.PI * e);
             break;

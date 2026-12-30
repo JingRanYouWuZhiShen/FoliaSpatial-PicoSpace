@@ -426,22 +426,29 @@ const _toCenter = new THREE.Vector3();
 const _beamMid = new THREE.Vector3();
 const _upVec = new THREE.Vector3(0, 1, 0);
 const _beamQuat = new THREE.Quaternion();
+const _rawStartSourceDir = new THREE.Vector3(0, 0, -1);
+const _handPinchMid = new THREE.Vector3();
+const _handDelta = new THREE.Vector3();
+const _dragDeltaQuat = new THREE.Quaternion();
+const HAND_DRAG_VIRTUAL_ARM_M = 0.48;
 
-const PINCH_ENGAGE_M = 0.018;
-const PINCH_RELEASE_M = 0.029;
+const PINCH_ENGAGE_MIN_M = 0.024;    // 24mm 骨节中心最小捏合触发距（兼容指腹自然轻捏 19~23mm 中心距）
+const PINCH_SURFACE_GAP_ENGAGE_M = 0.0075; // 基于 XRJointPose 指尖半径之和的表面贴合余量
+const PINCH_HYSTERESIS_M = 0.012;    // 12mm 松开滞回余量（~36-38mm 解锁）
 const POKE_BACKOFF_M = 0.12;
-const POKE_NEAR_EXCLUSION_M = 0.048; // 4.8cm 近场直触互斥圈：防直触双击同时消除 5~15cm 伸手捏合死区
-const POKE_HALO_M = 0.085;          // 8.5cm 内渐显近场感应光晕
-const POKE_DIRECT_ZONE_M = 0.035;   // < 3.5cm 浮现高对比云晶触控双层涟漪光环
-const POKE_ENGAGE_M = 0.024;        // 24mm 正向穿入触发直触
-const POKE_RELEASE_M = 0.042;       // 42mm 退离滞回解锁，彻底杜绝慢速抽手回穿二次翻转
+const POKE_NEAR_EXCLUSION_M = 0.036; // 3.6cm 近场直触互斥圈：防直触双击同时消除近距离伸手捏合死区
+const POKE_HALO_M = 0.085;           // 8.5cm 内渐显近场感应光晕
+const POKE_DIRECT_ZONE_M = 0.035;    // < 3.5cm 浮现高对比云晶触控双层涟漪光环
+const POKE_ENGAGE_M = 0.024;         // 24mm 正向穿入触发直触
+const POKE_RELEASE_M = 0.042;        // 42mm 退离滞回解锁，彻底杜绝慢速抽手回穿二次翻转
 
-// 眼动追踪双阈值粘性滞回锁 + 240ms 捏合准备期回溯窗口
-const GAZE_ENGAGE_RAD = 0.024;      // 1.38° 新目标捕获磁吸角
-const GAZE_RETAIN_RAD = 0.033;      // 1.89° 当前已悬停目标保持角
-const PRE_PINCH_BUFFER_MS = 240;
+// 眼动追踪双阈值粘性滞回锁 + 340ms 捏合准备期回溯窗口
+const GAZE_ENGAGE_RAD = 0.028;       // 1.60° 新目标捕获磁吸角
+const GAZE_RETAIN_RAD = 0.038;       // 2.18° 当前已悬停目标保持角
+const PRE_PINCH_BUFFER_MS = 340;
 const CONTROLLER_HOVER_GRACE_MS = 260;
-const CONTROLLER_DORMANT_TIMEOUT_MS = 1600;
+const CONTROLLER_DORMANT_TIMEOUT_MS = 1400;
+const JOINT_PINCH_LOST_GRACE_MS = 180;
 
 // 6DoF 手柄扳机初段防下沉阻尼参数
 const TRIGGER_DAMP_START = 0.12;
@@ -567,7 +574,14 @@ export const SpatialXrInputProvider: React.FC<SpatialXrInputProviderProps> = ({
 
     // selectstart 意图锁（关键：修复眼追+捏合在松手瞬间脱靶导致按钮无效）
     const activeSelectSourceRef = useRef<XRInputSource | null>(null);
+    const activeSelectStartedAtMsRef = useRef(0);
     const dragUseGazeFallbackRef = useRef(false);
+    const dragBaseRayDirRef = useRef(new THREE.Vector3(0, 0, -1));
+    const dragStartSourceDirRef = useRef(new THREE.Vector3(0, 0, -1));
+    const dragHasStartSourceDirRef = useRef(false);
+    const dragStartHandPosRef = useRef(new THREE.Vector3());
+    const dragHasStartHandPosRef = useRef(false);
+    const dragHandednessRef = useRef<XRHandedness | null>(null);
     const lastDragOriginRef = useRef(new THREE.Vector3());
     const lastDragDirRef = useRef(new THREE.Vector3(0, 0, -1));
     const pressedTargetIdRef = useRef<string | null>(null);
@@ -578,6 +592,8 @@ export const SpatialXrInputProvider: React.FC<SpatialXrInputProviderProps> = ({
 
     // 裸手关节捏合 & 近场食指直触状态
     const jointPinchingHandRef = useRef<XRHandedness | null>(null);
+    const jointPinchLastSeenMsRef = useRef(0);
+    const jointPinchEngageDistRef = useRef(PINCH_ENGAGE_MIN_M);
     const jointDraggingTargetIdRef = useRef<string | null>(null);
     const pokeActiveHandRef = useRef<XRHandedness | null>(null);
     const pokeTargetIdRef = useRef<string | null>(null);
@@ -878,7 +894,7 @@ export const SpatialXrInputProvider: React.FC<SpatialXrInputProviderProps> = ({
     const isHandInNearFieldExclusion = (handedness: XRHandedness | undefined, nowMs: number): boolean => {
         if (handedness === 'left' || handedness === 'right') {
             const st = handPokeStateRef.current.get(handedness);
-            if (st && nowMs - st.nearFieldAtMs < 110) return true;
+            if (st && nowMs - st.nearFieldAtMs < 85) return true;
         }
         return false;
     };
@@ -903,6 +919,44 @@ export const SpatialXrInputProvider: React.FC<SpatialXrInputProviderProps> = ({
         outOrigin.set(position.x, position.y, position.z);
         outQuat.set(orientation.x, orientation.y, orientation.z, orientation.w);
         outDir.set(0, 0, -1).applyQuaternion(outQuat).normalize();
+        return true;
+    };
+
+    const readHandPinchMidpoint = (
+        frame: XRFrame,
+        refSpace: XRReferenceSpace,
+        session: XRSession | null,
+        preferredHand: XRHandedness | null | undefined,
+        outPos: THREE.Vector3,
+    ): boolean => {
+        if (!session || typeof frame.getJointPose !== 'function') return false;
+        let fallbackHandSrc: XRInputSource | null = null;
+        let targetSrc: XRInputSource | null = null;
+        for (const src of session.inputSources) {
+            if (!isBareHand(src) || !src.hand) continue;
+            if (preferredHand && preferredHand !== 'none' && src.handedness === preferredHand) {
+                targetSrc = src;
+                break;
+            }
+            if (!fallbackHandSrc) fallbackHandSrc = src;
+        }
+        const chosen = targetSrc ?? fallbackHandSrc;
+        if (!chosen?.hand) return false;
+        const indexSpace = chosen.hand.get('index-finger-tip');
+        const thumbSpace = chosen.hand.get('thumb-tip');
+        if (!indexSpace || !thumbSpace) return false;
+        let indexPose: XRJointPose | null | undefined;
+        let thumbPose: XRJointPose | null | undefined;
+        try {
+            indexPose = frame.getJointPose(indexSpace, refSpace);
+            thumbPose = frame.getJointPose(thumbSpace, refSpace);
+        } catch {
+            return false;
+        }
+        if (!indexPose || !thumbPose) return false;
+        const ip = indexPose.transform.position;
+        const tp = thumbPose.transform.position;
+        outPos.set((ip.x + tp.x) * 0.5, (ip.y + tp.y) * 0.5, (ip.z + tp.z) * 0.5);
         return true;
     };
 
@@ -977,9 +1031,12 @@ export const SpatialXrInputProvider: React.FC<SpatialXrInputProviderProps> = ({
             if (objects.length === 0) return { hit: null, usedGazeFallback: false };
 
             const isController = isPhysicalController(event.inputSource);
+            const isHandSource = isBareHand(event.inputSource);
             const useMagnet = !isController;
 
-            if (frame && refSpace && readPoseRay(frame, event.inputSource.targetRaySpace, refSpace, _rayOrigin, _rayDir, _rayQuat)) {
+            // 物理手柄与系统眼手 transient-pointer/gaze 直接优先求交其 targetRaySpace；
+            // 裸手 XRHand 的 targetRaySpace 为隐藏手腕射线，须优先对齐用户可见的眼动/头部准星焦点，仅在视线未命中时兜底手腕射线！
+            if (!isHandSource && frame && refSpace && readPoseRay(frame, event.inputSource.targetRaySpace, refSpace, _rayOrigin, _rayDir, _rayQuat)) {
                 // 物理手柄若正处于扳机初段防下沉阻尼态，采用稳定后的射线方向求交，确保准星所指即所得
                 if (isController) {
                     const st = controllerFilterRef.current.get(event.inputSource.handedness);
@@ -1008,7 +1065,7 @@ export const SpatialXrInputProvider: React.FC<SpatialXrInputProviderProps> = ({
                 }
             }
 
-            // 裸手在胸前/腿侧自然捏合（Look & Pinch）时，手腕射线并非用户注视方向，回退至眼动/头部注视射线
+            // 裸手在胸前/腿侧自然捏合（Look & Pinch）或瞬态指针微偏时，对齐眼动/头部注视射线与准星缓冲
             if (!isController) {
                 const session = gl.xr.getSession();
                 if (frame && refSpace && session) {
@@ -1033,20 +1090,33 @@ export const SpatialXrInputProvider: React.FC<SpatialXrInputProviderProps> = ({
                     return { hit: camGazeHit, usedGazeFallback: true };
                 }
 
-                // 120ms 捏合准备期注视回溯缓冲：解决捏下瞬间眨眼或抬手微震恰好落空的问题
+                // 340ms 捏合准备期注视回溯缓冲：解决捏下瞬间眨眼或抬手微震恰好落空的问题
                 const bufferedHit = resolvePrePinchBufferedHit(nowMs);
                 if (bufferedHit) {
                     outRayOrigin.copy(_gazeOrigin);
                     outRayDir.copy(_gazeDir);
                     return { hit: bufferedHit, usedGazeFallback: true };
                 }
-            }
 
-            if (!isController && hoveredIdRef.current && lastHoveredHitRef.current) {
-                return {
-                    hit: { id: hoveredIdRef.current, hitInfo: lastHoveredHitRef.current },
-                    usedGazeFallback: true,
-                };
+                if (hoveredIdRef.current && lastHoveredHitRef.current) {
+                    const hovEntry = targetsRef.current.get(hoveredIdRef.current);
+                    if (hovEntry && !hovEntry.keepAliveOnly && isObjectTreeVisible(hovEntry.object)) {
+                        return {
+                            hit: { id: hoveredIdRef.current, hitInfo: lastHoveredHitRef.current },
+                            usedGazeFallback: true,
+                        };
+                    }
+                }
+
+                // 余光看歌词、抬手直指按钮捏合兜底：当眼动/头部视线未命中任何控件时，回退检测裸手 targetRaySpace
+                if (isHandSource && frame && refSpace && readPoseRay(frame, event.inputSource.targetRaySpace, refSpace, _rayOrigin, _rayDir, _rayQuat)) {
+                    const handDirectHit = hitTestRay(_rayOrigin, _rayDir, objects, true);
+                    if (handDirectHit) {
+                        outRayOrigin.copy(_rayOrigin);
+                        outRayDir.copy(_rayDir);
+                        return { hit: handDirectHit, usedGazeFallback: false };
+                    }
+                }
             }
             return { hit: null, usedGazeFallback: false };
         };
@@ -1073,9 +1143,27 @@ export const SpatialXrInputProvider: React.FC<SpatialXrInputProviderProps> = ({
             const isCtrl = isPhysicalController(event.inputSource);
             lastNativeSelectAtRef.current = nowMs;
             recentSelectEndPressRef.current = null;
+            let rescuedJointLock: { id: string; hitInfo?: SpatialHitInfo; startMs: number; isDrag: boolean } | null = null;
             if (!isCtrl) {
                 lastNativeHandSelectAtRef.current = nowMs;
-                jointPendingClickIdRef.current = null;
+                if (jointPinchingHandRef.current !== null || jointDraggingTargetIdRef.current !== null) {
+                    const prevJointDragId = jointDraggingTargetIdRef.current;
+                    const prevJointClickId = jointPendingClickIdRef.current;
+                    const lockedId = prevJointDragId ?? prevJointClickId;
+                    if (lockedId) {
+                        rescuedJointLock = {
+                            id: lockedId,
+                            hitInfo: pressedHitInfoRef.current,
+                            startMs: jointPinchStartedAtRef.current,
+                            isDrag: Boolean(prevJointDragId),
+                        };
+                    }
+                    jointPinchingHandRef.current = null;
+                    jointPendingClickIdRef.current = null;
+                    jointDraggingTargetIdRef.current = null;
+                } else {
+                    jointPendingClickIdRef.current = null;
+                }
             }
             // 若模拟扳机在 0.65 行程已提前锁定目标，在原生 selectstart (0.80+) 到达时无缝继承该锁定，
             // 防止扣扳机后半段手腕微沉脱靶后把原本锁好的目标清空！
@@ -1088,12 +1176,21 @@ export const SpatialXrInputProvider: React.FC<SpatialXrInputProviderProps> = ({
                 }
             }
 
-            // 近场与远场严格互斥：手在面板前 4.8cm 直触区内时，屏蔽远场双指捏合误触发
+            // 近场与远场严格互斥：手在面板前 3.6cm 直触区内时，屏蔽远场双指捏合误触发
             if (shouldSuppressFarFieldForNearPoke(event.inputSource, nowMs)) {
+                if (rescuedJointLock?.isDrag) {
+                    targetsRef.current.get(rescuedJointLock.id)?.callbacks.onRayDrag?.(
+                        lastDragOriginRef.current.clone(),
+                        lastDragDirRef.current.clone(),
+                        'cancel',
+                    );
+                    callbacksRef.current.onDragActiveChange?.(false);
+                }
                 return;
             }
 
             activeSelectSourceRef.current = event.inputSource;
+            activeSelectStartedAtMsRef.current = nowMs;
             if (isCtrl) {
                 activeControllerHandRef.current = event.inputSource.handedness;
                 lastActiveControllerRef.current = event.inputSource;
@@ -1116,6 +1213,9 @@ export const SpatialXrInputProvider: React.FC<SpatialXrInputProviderProps> = ({
                         _rayDir.copy(st.dir);
                     }
                 }
+                if (hasStartRay) {
+                    _rawStartSourceDir.copy(_rayDir);
+                }
             }
             if (!hasStartRay) {
                 readLiveHeadRay(_rayOrigin, _rayDir);
@@ -1130,6 +1230,23 @@ export const SpatialXrInputProvider: React.FC<SpatialXrInputProviderProps> = ({
                     hit = { id: rescuedGpLock.id, hitInfo: rescuedGpLock.hitInfo };
                     usedGazeFallback = false;
                 }
+            }
+            if (!hit && rescuedJointLock && nowMs - rescuedJointLock.startMs <= 450) {
+                const rescuedEntry = targetsRef.current.get(rescuedJointLock.id);
+                if (rescuedEntry && !rescuedEntry.keepAliveOnly && isObjectTreeVisible(rescuedEntry.object)) {
+                    hit = {
+                        id: rescuedJointLock.id,
+                        hitInfo: rescuedJointLock.hitInfo ?? {
+                            point: new THREE.Vector3(),
+                            object: rescuedEntry.object,
+                        },
+                    };
+                    usedGazeFallback = true;
+                }
+            }
+            if (rescuedJointLock?.isDrag && hit?.id !== rescuedJointLock.id) {
+                targetsRef.current.get(rescuedJointLock.id)?.callbacks.onRayDrag?.(resolvedOrigin, resolvedDir, 'end');
+                callbacksRef.current.onDragActiveChange?.(false);
             }
             dragUseGazeFallbackRef.current = usedGazeFallback;
             selectStartRayDirRef.current.copy(resolvedDir);
@@ -1151,14 +1268,35 @@ export const SpatialXrInputProvider: React.FC<SpatialXrInputProviderProps> = ({
             }
             lastHoveredHitRef.current = hit.hitInfo;
             setPressedTarget(hit.id, hit.hitInfo);
-            if (!rescuedGpLock) {
+            if (!rescuedGpLock && !rescuedJointLock) {
                 pulseControllerHaptics(event.inputSource, 0.22, 16);
             }
 
             const target = targetsRef.current.get(hit.id);
             if (target?.callbacks.onDrag || target?.callbacks.onRayDrag) {
                 draggingTargetIdRef.current = hit.id;
-                if (!rescuedGpLock?.isDrag) {
+                const alreadyStartedDrag = Boolean(
+                    (rescuedGpLock?.isDrag && rescuedGpLock.id === hit.id)
+                    || (rescuedJointLock?.isDrag && rescuedJointLock.id === hit.id),
+                );
+                if (!alreadyStartedDrag) {
+                    dragBaseRayDirRef.current.copy(resolvedDir);
+                    dragHandednessRef.current = event.inputSource.handedness;
+                    dragHasStartSourceDirRef.current = hasStartRay && !isBareHand(event.inputSource);
+                    if (dragHasStartSourceDirRef.current) {
+                        dragStartSourceDirRef.current.copy(_rawStartSourceDir);
+                    }
+                    if (!isCtrl && event.frame && refSpace) {
+                        dragHasStartHandPosRef.current = readHandPinchMidpoint(
+                            event.frame,
+                            refSpace,
+                            gl.xr.getSession(),
+                            event.inputSource.handedness,
+                            dragStartHandPosRef.current,
+                        );
+                    } else {
+                        dragHasStartHandPosRef.current = false;
+                    }
                     callbacksRef.current.onDragActiveChange?.(true);
                     target.callbacks.onDrag?.(hit.hitInfo);
                     target.callbacks.onRayDrag?.(resolvedOrigin, resolvedDir, 'start');
@@ -1269,6 +1407,12 @@ export const SpatialXrInputProvider: React.FC<SpatialXrInputProviderProps> = ({
             }
         };
 
+        const handleInputSourcesChange = (event: XRInputSourcesChangeEvent) => {
+            if (activeSelectSourceRef.current && event.removed.includes(activeSelectSourceRef.current)) {
+                handleSelectEnd();
+            }
+        };
+
         let boundSession: XRSession | null = null;
         const syncSessionListener = () => {
             const nextSession = gl.xr.getSession();
@@ -1277,15 +1421,18 @@ export const SpatialXrInputProvider: React.FC<SpatialXrInputProviderProps> = ({
                 boundSession.removeEventListener('selectstart', handleSelectStart);
                 boundSession.removeEventListener('select', handleSelect);
                 boundSession.removeEventListener('selectend', handleSelectEnd);
+                boundSession.removeEventListener('inputsourceschange', handleInputSourcesChange);
             }
             boundSession = nextSession;
             lastNativeHandSelectAtRef.current = 0;
+            jointPinchingHandRef.current = null;
             jointPendingClickIdRef.current = null;
             gpTriggerLockedTargetRef.current = null;
             prevTriggerPressedMapRef.current.clear();
             gazeBufferRef.current.length = 0;
-            if (draggingTargetIdRef.current) {
+            if (draggingTargetIdRef.current || jointDraggingTargetIdRef.current) {
                 draggingTargetIdRef.current = null;
+                jointDraggingTargetIdRef.current = null;
                 callbacksRef.current.onDragActiveChange?.(false);
             }
             setPressedTarget(null);
@@ -1294,6 +1441,7 @@ export const SpatialXrInputProvider: React.FC<SpatialXrInputProviderProps> = ({
                 boundSession.addEventListener('selectstart', handleSelectStart);
                 boundSession.addEventListener('select', handleSelect);
                 boundSession.addEventListener('selectend', handleSelectEnd);
+                boundSession.addEventListener('inputsourceschange', handleInputSourcesChange);
             }
         };
 
@@ -1309,6 +1457,7 @@ export const SpatialXrInputProvider: React.FC<SpatialXrInputProviderProps> = ({
                 boundSession.removeEventListener('selectstart', handleSelectStart);
                 boundSession.removeEventListener('select', handleSelect);
                 boundSession.removeEventListener('selectend', handleSelectEnd);
+                boundSession.removeEventListener('inputsourceschange', handleInputSourcesChange);
             }
         };
     }, [gl, camera]);
@@ -1360,7 +1509,11 @@ export const SpatialXrInputProvider: React.FC<SpatialXrInputProviderProps> = ({
         let maxAbsAxisX = 0;
         let maxAbsAxisY = 0;
 
+        let activeSelectStillPresent = false;
         for (const source of session.inputSources) {
+            if (source === activeSelectSourceRef.current) {
+                activeSelectStillPresent = true;
+            }
             if (isPhysicalController(source)) {
                 controllers.push(source);
                 const gp = source.gamepad;
@@ -1412,6 +1565,30 @@ export const SpatialXrInputProvider: React.FC<SpatialXrInputProviderProps> = ({
                 hands.push(source);
             } else if (source.targetRayMode === 'transient-pointer' || source.targetRayMode === 'gaze') {
                 explicitGazeSource = source;
+            }
+        }
+
+        // 自愈清理：若 transient-pointer / 裸手输入源在捏合中途丢失追踪或被系统手势拦截而未派发 selectend，立即释放锁防止后续手势失灵
+        if (activeSelectSourceRef.current !== null) {
+            const staleNonDragTransient = (
+                !isPhysicalController(activeSelectSourceRef.current)
+                && !draggingTargetIdRef.current
+                && nowMs - activeSelectStartedAtMsRef.current > 3200
+            );
+            if (!activeSelectStillPresent || staleNonDragTransient) {
+                const prevDragId = draggingTargetIdRef.current;
+                draggingTargetIdRef.current = null;
+                activeSelectSourceRef.current = null;
+                dragUseGazeFallbackRef.current = false;
+                setPressedTarget(null);
+                if (prevDragId) {
+                    targetsRef.current.get(prevDragId)?.callbacks.onRayDrag?.(
+                        lastDragOriginRef.current.clone(),
+                        lastDragDirRef.current.clone(),
+                        'end',
+                    );
+                    callbacksRef.current.onDragActiveChange?.(false);
+                }
             }
         }
 
@@ -1467,16 +1644,49 @@ export const SpatialXrInputProvider: React.FC<SpatialXrInputProviderProps> = ({
             const dragEntry = targetsRef.current.get(activeDragId);
             if (dragEntry && isObjectTreeVisible(dragEntry.object)) {
                 let dragRayValid = false;
-                if (activeSelectSourceRef.current && !dragUseGazeFallbackRef.current) {
-                    dragRayValid = readPoseRay(
-                        xrFrame,
-                        activeSelectSourceRef.current.targetRaySpace,
-                        refSpace,
-                        _rayOrigin,
-                        _rayDir,
-                        _rayQuat,
-                    );
+                const selSrc = activeSelectSourceRef.current;
+                const isCtrlDrag = Boolean(selSrc && isPhysicalController(selSrc));
+                const isTransientDrag = Boolean(selSrc && selSrc.targetRayMode === 'transient-pointer');
+
+                if (isCtrlDrag && selSrc) {
+                    dragRayValid = readPoseRay(xrFrame, selSrc.targetRaySpace, refSpace, _rayOrigin, _rayDir, _rayQuat);
+                } else if (isTransientDrag && selSrc) {
+                    if (readPoseRay(xrFrame, selSrc.targetRaySpace, refSpace, _rayOrigin, _rayDir, _rayQuat)) {
+                        if (dragUseGazeFallbackRef.current && dragHasStartSourceDirRef.current) {
+                            _dragDeltaQuat.setFromUnitVectors(dragStartSourceDirRef.current, _rayDir);
+                            _rayDir.copy(dragBaseRayDirRef.current).applyQuaternion(_dragDeltaQuat).normalize();
+                            _rayOrigin.copy(lastHeadOriginRef.current);
+                        }
+                        dragRayValid = true;
+                    }
+                } else if (selSrc && !dragUseGazeFallbackRef.current && jointDraggingTargetIdRef.current === null) {
+                    // 余光看歌词、裸手射线直指滑块捏合拖拽：直接跟随裸手射线
+                    dragRayValid = readPoseRay(xrFrame, selSrc.targetRaySpace, refSpace, _rayOrigin, _rayDir, _rayQuat);
                 }
+
+                // 眼手协同（Look & Pinch）裸手位移耦合：注视滑块/◎捏合后，无需晃头，直接左右/上下平移捏合的手即可丝滑拖动！
+                if (!dragRayValid && !isCtrlDrag) {
+                    const preferredHand = jointPinchingHandRef.current ?? dragHandednessRef.current;
+                    if (!dragHasStartHandPosRef.current) {
+                        if (readHandPinchMidpoint(xrFrame, refSpace, session, preferredHand, dragStartHandPosRef.current)) {
+                            dragHasStartHandPosRef.current = true;
+                            _rayOrigin.copy(lastHeadOriginRef.current);
+                            _rayDir.copy(dragBaseRayDirRef.current);
+                            dragRayValid = true;
+                        }
+                    } else if (readHandPinchMidpoint(xrFrame, refSpace, session, preferredHand, _handPinchMid)) {
+                        _handDelta.subVectors(_handPinchMid, dragStartHandPosRef.current);
+                        const along = _handDelta.dot(dragBaseRayDirRef.current);
+                        _handDelta.addScaledVector(dragBaseRayDirRef.current, -along);
+                        _rayOrigin.copy(lastHeadOriginRef.current);
+                        _rayDir
+                            .copy(dragBaseRayDirRef.current)
+                            .addScaledVector(_handDelta, 1.0 / HAND_DRAG_VIRTUAL_ARM_M)
+                            .normalize();
+                        dragRayValid = true;
+                    }
+                }
+
                 if (!dragRayValid && explicitGazeSource) {
                     dragRayValid = readPoseRay(
                         xrFrame,
@@ -1571,7 +1781,16 @@ export const SpatialXrInputProvider: React.FC<SpatialXrInputProviderProps> = ({
                 rc.ray.origin.copy(_pokeOrigin);
                 rc.ray.direction.copy(_pokeDir);
                 const hits = rc.intersectObjects(objects, true);
-                if (hits.length === 0) continue;
+                if (hits.length === 0) {
+                    // 指尖在控件外侧自由空间移动（且非刚穿入面板背面的抽手态）时刷新正向预备距，
+                    // 确保手指从控件侧边/下方斜向切入 <= 24mm 直触区时首帧即可精准触发！
+                    const recentlyBehindPanel = (nowMs - track.prevTimeMs < 260) && track.prevSignedDist < -0.012;
+                    if (!recentlyBehindPanel) {
+                        track.prevSignedDist = Math.max(track.prevSignedDist, POKE_RELEASE_M);
+                        track.prevTimeMs = nowMs;
+                    }
+                    continue;
+                }
 
                 const top = hits[0];
                 // 有符号面距离：> 0 为面板正前方，<= 0 为触达或穿入面板背面
@@ -1855,7 +2074,9 @@ export const SpatialXrInputProvider: React.FC<SpatialXrInputProviderProps> = ({
                 } else {
                     prev.copy(rawD);
                 }
-                if (moved > 0.0045) {
+                // 裸手追踪活跃时提高闲置手柄唤醒角阈值 (1.03° vs 0.25°)，杜绝桌面/挂绳手柄 IMU 微颤间歇抢走手势焦点
+                const wakeMoveThreshold = hands.length > 0 ? 0.018 : 0.0045;
+                if (moved > wakeMoveThreshold) {
                     lastControllerActiveAtMsRef.current = nowMs;
                 }
                 const hit = hitTestRay(o, d, objects, false);
@@ -1888,11 +2109,21 @@ export const SpatialXrInputProvider: React.FC<SpatialXrInputProviderProps> = ({
                 }
 
                 const hasAlternativeHandOrGaze = hands.length > 0 || explicitGazeSource !== null;
+                const controllerPressedNow = (
+                    gpTriggerLockedTargetRef.current !== null
+                    || (activeSelectSourceRef.current !== null && isPhysicalController(activeSelectSourceRef.current))
+                    || gripDraggingHandRef.current !== null
+                );
+                const handActivelyGesturing = (
+                    pokeActiveHandRef.current !== null
+                    || anyHandInNearField
+                    || jointPinchingHandRef.current !== null
+                    || (activeSelectSourceRef.current !== null && !isPhysicalController(activeSelectSourceRef.current))
+                );
                 const controllerActiveRecently = (
                     !hasAlternativeHandOrGaze
-                    || gpTriggerLockedTargetRef.current !== null
-                    || (activeSelectSourceRef.current !== null && isPhysicalController(activeSelectSourceRef.current))
-                    || nowMs - lastControllerActiveAtMsRef.current <= CONTROLLER_DORMANT_TIMEOUT_MS
+                    || controllerPressedNow
+                    || (!handActivelyGesturing && nowMs - lastControllerActiveAtMsRef.current <= CONTROLLER_DORMANT_TIMEOUT_MS)
                 );
 
                 if (controllerActiveRecently) {
@@ -2077,7 +2308,9 @@ export const SpatialXrInputProvider: React.FC<SpatialXrInputProviderProps> = ({
             callbacksRef.current.onInteractionStateChange?.(interactionActive);
         }
 
-        // 6. 远场裸手双指捏合兜底（仅在非手柄原生捏合未并发抢占且该手未进入 15cm 近场直触圈时激活）
+        // 6. 远场裸手双指捏合兜底：
+        // - 将「已激活捏合的松开/丢追踪解锁」与「新捏合起始门控」完全解耦，彻底杜绝单手移出视野、关节短暂丢追踪或原生事件交叠导致捏合状态机死锁；
+        // - 结合 XRJointPose 指尖半径自适应计算触发阈值（≥24mm），消除 18mm 骨节中心死阈值导致自然轻捏偶发不响应的问题。
         let isAnyPinchOrPressActive = Boolean(
             pressedTargetIdRef.current
             || draggingTargetIdRef.current
@@ -2085,22 +2318,95 @@ export const SpatialXrInputProvider: React.FC<SpatialXrInputProviderProps> = ({
             || pokeActiveHandRef.current,
         );
 
+        const releaseActiveJointPinch = (allowPendingClick: boolean) => {
+            jointPinchingHandRef.current = null;
+            const pendingId = jointPendingClickIdRef.current;
+            const pendingHit = pressedHitInfoRef.current;
+            jointPendingClickIdRef.current = null;
+            if (!activeSelectSourceRef.current) {
+                setPressedTarget(null);
+            }
+            if (
+                allowPendingClick
+                && pendingId
+                && lastNativeHandSelectAtRef.current < jointPinchStartedAtRef.current - 12
+            ) {
+                targetsRef.current.get(pendingId)?.callbacks.onClick?.(pendingHit);
+            }
+            const prevJointDragId = jointDraggingTargetIdRef.current;
+            jointDraggingTargetIdRef.current = null;
+            if (prevJointDragId) {
+                targetsRef.current.get(prevJointDragId)?.callbacks.onRayDrag?.(
+                    lastDragOriginRef.current.clone(),
+                    lastDragDirRef.current.clone(),
+                    'end',
+                );
+                if (!draggingTargetIdRef.current) {
+                    callbacksRef.current.onDragActiveChange?.(false);
+                }
+            }
+        };
+
+        // 6a. 优先维护或解锁已处于捏合态的手（绝不受原生 select 冷却期或另一只手在场阻塞）
+        if (jointPinchingHandRef.current !== null) {
+            const activeHand = jointPinchingHandRef.current;
+            if (
+                activeSelectSourceRef.current !== null
+                || pokeActiveHandRef.current !== null
+                || isHandInNearFieldExclusion(activeHand, nowMs)
+            ) {
+                releaseActiveJointPinch(false);
+            } else {
+                let activeHandTracked = false;
+                let activeHandDist = 0;
+                if (hands.length > 0 && typeof xrFrame.getJointPose === 'function') {
+                    for (const handSrc of hands) {
+                        if (handSrc.handedness !== activeHand || !handSrc.hand) continue;
+                        const indexSpace = handSrc.hand.get('index-finger-tip');
+                        const thumbSpace = handSrc.hand.get('thumb-tip');
+                        if (!indexSpace || !thumbSpace) break;
+                        const indexPose = xrFrame.getJointPose(indexSpace, refSpace);
+                        const thumbPose = xrFrame.getJointPose(thumbSpace, refSpace);
+                        if (!indexPose || !thumbPose) break;
+                        const ip = indexPose.transform.position;
+                        const tp = thumbPose.transform.position;
+                        _indexPos.set(ip.x, ip.y, ip.z);
+                        _thumbPos.set(tp.x, tp.y, tp.z);
+                        activeHandDist = _indexPos.distanceTo(_thumbPos);
+                        activeHandTracked = true;
+                        break;
+                    }
+                }
+
+                if (activeHandTracked) {
+                    jointPinchLastSeenMsRef.current = nowMs;
+                    isAnyPinchOrPressActive = true;
+                    const releaseDist = Math.max(0.036, jointPinchEngageDistRef.current + PINCH_HYSTERESIS_M);
+                    if (activeHandDist > releaseDist) {
+                        releaseActiveJointPinch(true);
+                    }
+                } else if (nowMs - jointPinchLastSeenMsRef.current > JOINT_PINCH_LOST_GRACE_MS) {
+                    // 该手移出视野或关节丢追踪超过 180ms：自动安全解锁（若点击已锁定且手势短暂，补完点击；若为拖拽则干净收尾）
+                    const shortTapBeforeLoss = nowMs - jointPinchStartedAtRef.current < 520;
+                    releaseActiveJointPinch(shortTapBeforeLoss);
+                } else {
+                    isAnyPinchOrPressActive = true;
+                }
+            }
+        }
+
+        // 6b. 检测新一次裸手捏合起始
         if (
-            hands.length > 0
+            jointPinchingHandRef.current === null
+            && hands.length > 0
             && typeof xrFrame.getJointPose === 'function'
             && !activeSelectSourceRef.current
             && !pokeActiveHandRef.current
-            && nowMs - lastNativeHandSelectAtRef.current > 360
-            && nowMs - lastPokeAtRef.current > 180
+            && nowMs - lastNativeHandSelectAtRef.current > 190
+            && nowMs - lastPokeAtRef.current > 150
         ) {
             for (const handSrc of hands) {
-                // 近场与远场严格互斥：该手食指处于面板前 15cm 感应圈内时屏蔽其远场捏合判定
                 if (isHandInNearFieldExclusion(handSrc.handedness, nowMs)) {
-                    if (jointPinchingHandRef.current === handSrc.handedness) {
-                        jointPinchingHandRef.current = null;
-                        jointPendingClickIdRef.current = null;
-                        setPressedTarget(null);
-                    }
                     continue;
                 }
 
@@ -2117,9 +2423,13 @@ export const SpatialXrInputProvider: React.FC<SpatialXrInputProviderProps> = ({
                 _indexPos.set(ip.x, ip.y, ip.z);
                 _thumbPos.set(tp.x, tp.y, tp.z);
                 const dist = _indexPos.distanceTo(_thumbPos);
+                const sumRadii = Math.min(0.022, Math.max(0, (indexPose.radius ?? 0) + (thumbPose.radius ?? 0)));
+                const engageDist = Math.max(PINCH_ENGAGE_MIN_M, sumRadii + PINCH_SURFACE_GAP_ENGAGE_M);
 
-                if (jointPinchingHandRef.current === null && dist < PINCH_ENGAGE_M) {
+                if (dist < engageDist) {
                     jointPinchingHandRef.current = handSrc.handedness;
+                    jointPinchLastSeenMsRef.current = nowMs;
+                    jointPinchEngageDistRef.current = engageDist;
                     jointPinchStartedAtRef.current = nowMs;
                     jointPendingClickIdRef.current = null;
                     isAnyPinchOrPressActive = true;
@@ -2133,6 +2443,13 @@ export const SpatialXrInputProvider: React.FC<SpatialXrInputProviderProps> = ({
                         setPressedTarget(targetHit.id, targetHit.hitInfo);
                         if (target?.callbacks.onDrag || target?.callbacks.onRayDrag) {
                             jointDraggingTargetIdRef.current = targetHit.id;
+                            dragBaseRayDirRef.current.copy(chosenDir);
+                            lastDragOriginRef.current.copy(chosenOrigin);
+                            lastDragDirRef.current.copy(chosenDir);
+                            dragHandednessRef.current = handSrc.handedness;
+                            dragHasStartSourceDirRef.current = false;
+                            dragStartHandPosRef.current.copy(_indexPos).add(_thumbPos).multiplyScalar(0.5);
+                            dragHasStartHandPosRef.current = true;
                             callbacksRef.current.onDragActiveChange?.(true);
                             if (target.callbacks.onDrag) {
                                 target.callbacks.onDrag(targetHit.hitInfo);
@@ -2144,36 +2461,7 @@ export const SpatialXrInputProvider: React.FC<SpatialXrInputProviderProps> = ({
                         }
                     }
                     break;
-                } else if (jointPinchingHandRef.current === handSrc.handedness) {
-                    isAnyPinchOrPressActive = true;
-                    if (dist > PINCH_RELEASE_M) {
-                        jointPinchingHandRef.current = null;
-                        const pendingId = jointPendingClickIdRef.current;
-                        const pendingHit = pressedHitInfoRef.current;
-                        jointPendingClickIdRef.current = null;
-                        setPressedTarget(null);
-                        if (
-                            pendingId
-                            && lastNativeHandSelectAtRef.current < jointPinchStartedAtRef.current
-                        ) {
-                            targetsRef.current.get(pendingId)?.callbacks.onClick?.(pendingHit);
-                        }
-                        const prevJointDragId = jointDraggingTargetIdRef.current;
-                        jointDraggingTargetIdRef.current = null;
-                        if (prevJointDragId) {
-                            targetsRef.current.get(prevJointDragId)?.callbacks.onRayDrag?.(chosenOrigin.clone(), chosenDir.clone(), 'end');
-                            callbacksRef.current.onDragActiveChange?.(false);
-                        }
-                    }
                 }
-            }
-        } else if (hands.length === 0 && jointPinchingHandRef.current !== null) {
-            jointPinchingHandRef.current = null;
-            setPressedTarget(null);
-            if (jointDraggingTargetIdRef.current) {
-                targetsRef.current.get(jointDraggingTargetIdRef.current)?.callbacks.onRayDrag?.(chosenOrigin.clone(), chosenDir.clone(), 'end');
-                jointDraggingTargetIdRef.current = null;
-                callbacksRef.current.onDragActiveChange?.(false);
             }
         }
 

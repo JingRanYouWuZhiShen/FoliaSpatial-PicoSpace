@@ -5,7 +5,7 @@ import { useSyncExternalStore } from 'react';
 // 兼容 PICO OS 6 空间浏览器默认开启「桌面版网站（X11; Linux x86_64）」时的 UA 伪装场景，
 // 并支持在异步 navigator.xr.isSessionSupported 完成后响应式通知 UI 升级防抖与常显策略。
 
-const XR_UA_RE = /Pico|PicoBrowser|WebSpatial|OculusBrowser|Quest|Wolvic|FirefoxReality|VisionOS/i;
+const XR_UA_RE = /Pico|PicoBrowser|A9210|A9410|PICO\s*4|WebSpatial|OculusBrowser|Quest|Wolvic|FirefoxReality|VisionOS/i;
 const DESKTOP_SPOOF_MOBILE_RE = /Linux x86_64|Android/i;
 
 let confirmedXrBrowser = false;
@@ -48,6 +48,7 @@ export const isXrHeadsetBrowser = (): boolean => {
 
     if (syncDetectedCache === null) {
         const hasWebSpatial = '__webspatialsdk__' in window;
+        const hasPicoApkBridge = 'PicoApkBridge' in window && Boolean((window as { PicoApkBridge?: unknown }).PicoApkBridge);
         const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
         const matchesXrUa = XR_UA_RE.test(ua);
         // PICO OS 6 浏览器默认以「桌面版网站 (X11; Linux x86_64)」运行，UA 不含 Pico，
@@ -56,7 +57,7 @@ export const isXrHeadsetBrowser = (): boolean => {
         const maxTouchPoints = typeof navigator !== 'undefined' ? (navigator.maxTouchPoints ?? 0) : 0;
         const matchesDesktopSpoofedHeadset = hasWebXr && maxTouchPoints > 0 && DESKTOP_SPOOF_MOBILE_RE.test(ua);
 
-        syncDetectedCache = hasWebSpatial || matchesXrUa || matchesDesktopSpoofedHeadset;
+        syncDetectedCache = hasWebSpatial || hasPicoApkBridge || matchesXrUa || matchesDesktopSpoofedHeadset;
         if (syncDetectedCache) {
             confirmedXrBrowser = true;
         }

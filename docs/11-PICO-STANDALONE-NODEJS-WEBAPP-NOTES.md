@@ -93,7 +93,7 @@ flowchart LR
 
      # 2. 启动 PICO OS 6 模拟器并以原生 x86_64 ABI 安装拉起
      .\scripts\pico-debug.cmd emulator-start
-     F:\PicoSpacePro\DevTools\Android\Sdk\platform-tools\adb.exe install --abi x86_64 -r .\release\FoliaSpatial-PicoSpace-v0.8.9-release.apk
+     F:\PicoSpacePro\DevTools\Android\Sdk\platform-tools\adb.exe install --abi x86_64 -r .\release\FoliaSpatial-PicoSpace-v0.9.0-release.apk
      F:\PicoSpacePro\DevTools\Android\Sdk\platform-tools\adb.exe shell am start -n com.cybermusic.foliaspatial/.platform.LaunchActivity
      F:\PicoSpacePro\DevTools\Android\Sdk\platform-tools\adb.exe forward tcp:25173 tcp:15173
 
@@ -101,3 +101,10 @@ flowchart LR
      Invoke-RestMethod http://127.0.0.1:25173/api/pico-apk/health
      Invoke-RestMethod "http://127.0.0.1:25173/api/netease/login/qr/key?timestamp=$([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())"
      ```
+3. **版本号强制迭代与 GitHub 同步规范**：
+   * 每次功能改动、视觉优化或修复打包交付 APK / 推送 GitHub 时，**必须同步递增版本号**（例如 `0.9.0` -> `0.9.1` 或 `0.10.0`），严禁复用已发布过的旧版本号覆盖构建：
+     * `apps/route-a-webspatial/package.json` 与 `apps/route-a-webspatial/package-lock.json`（`"version"`）
+     * `apps/route-b-pico-spatial/app/build.gradle.kts`（`versionCode` 递增，如 `900 -> 901`；`versionName = "<ver>-pico-webapp-node"`）
+     * `scripts/build-pico-apk.cmd`（`set "APP_VERSION=v<ver>"`）
+     * `README.md`、`apps/route-b-pico-spatial/README.md` 与本文档中的版本号徽章及产物文件名示例
+     * 推送 GitHub 时保持源码提交、Git Tag（`v<ver>`）及 GitHub Release 二进制附件（遵循 AGPL-3.0 同 tag 源码对应要求）一致。

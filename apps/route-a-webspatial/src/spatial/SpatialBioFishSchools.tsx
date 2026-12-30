@@ -9,22 +9,25 @@ import {
 } from './spatialEnvTypes';
 
 // src/spatial/SpatialBioFishSchools.tsx
-// 「深海迷航」(Particle Subnautica) — 1 Draw Call GPU Instanced 3D Streamlined Micro-Fish Schools
-// 1,600 fish across 13 schools and 4 deep-sea species (Lanternfish Ribbon, Peeper Bait-Ball,
-// Glass Hatchetfish Flash Shoal, Curious Close-Escort Micro-Pod).
-// Engineered for standalone PICO Space Pro (Dual-4K 90Hz Adreno TBDR, #000000 Micro-OLED):
-// - Single InstancedBufferGeometry (12-vertex / 10-triangle 3D cross-hydrofoil + forked V-tail)
-// - Zero per-frame buffer uploads, zero heap allocations in useFrame
-// - Pure FMA fragment shader (zero textures, zero EFU length/pow/exp/sqrt)
-// - Monotonic CPU swim/tail clocks (zero beat phase-jumps), Follow-the-Leader delayed orbits,
-//   Leviathan parting via uColossusRepel[3], and 9-slot spherical audio wave-packet startle.
+// 「深海迷航」(Particle Subnautica) — Bioluminescent Particle Fish Schools (2 Draw Calls, Zero-Copy Shared VBO)
+// Unified visually with SpatialPulseColossus, SpatialPulseShowpieces & SpatialPulseParticles:
+// - 5 serene, well-spaced mid-to-far schools (168 fish x 18 sculpted anatomical points = 3,024 points total)
+// - Staggered abyssal cruise lifecycle (~3–4 schools visible at once, gently coalescing from & dissolving into spores)
+// - 18-point 3D bioluminescent anatomy per fish: glowing snout, paired golden/aqua eyes, warm amber-coral visceral
+//   heart & photophore belly pearls, travelling-pulse neural spine, dorsal crest, rowing pectoral fins & forked V-tail
+// - Dual-pass THREE.Points sharing one BufferGeometry:
+//     Pass 1 (NormalBlending, renderOrder -86): Crisp bioluminescent anatomical cores & organs
+//     Pass 2 (AdditiveBlending, renderOrder -85): Soft translucent bioluminescent membrane halo
+// - Pure FMA fragment shader (zero textures, zero EFU), monotonic CPU swim/tail clocks, Leviathan parting
+//   via uColossusRepel[3], and 9-slot spherical audio wave-packet startle.
 
-const SCHOOL_COUNT = 13;
-const TOTAL_FISH_COUNT = 1600;
+const SCHOOL_COUNT = 5;
+const POINTS_PER_FISH = 18;
 const TAU = Math.PI * 2;
 
 interface SchoolSpec {
-    species: 0 | 1 | 2 | 3;
+    /** 0: Lanternfish Ribbon | 1: Peeper Bioluminescent Pod | 2: Glass Hatchetfish Prism Shoal */
+    species: 0 | 1 | 2;
     count: number;
     fishLenMin: number;
     fishLenMax: number;
@@ -43,6 +46,10 @@ interface SchoolSpec {
     bandSel: 0 | 1 | 2;
     gain: number;
     breathAmp: number;
+    /** Full cruise + abyssal rest cycle period (s) */
+    lifePeriod: number;
+    /** Initial normalized cycle phase in [0..1) so ~3-4 schools are calmly visible at start */
+    initPhase: number;
 }
 
 const seeded01 = (i: number, salt: number): number => {
@@ -52,102 +59,96 @@ const seeded01 = (i: number, salt: number): number => {
 };
 
 /**
- * 13 schools across 4 species = 1,600 fish total:
- * - Species 0 (Lanternfish Ribbon Stream): 4 schools x 140 = 560
- * - Species 1 (Peeper Bait-Ball Pod): 3 schools (148 + 146 + 146) = 440
- * - Species 2 (Glass Hatchetfish Flash Shoal): 3 schools x 120 = 360
- * - Species 3 (Curious Close-Escort Micro-Pod): 3 schools x 80 = 240
+ * 5 serene, well-separated deep-sea schools (168 fish total = 3,024 anatomical particles).
+ * With staggered ~72% active cruise lifecycles, only ~3–4 schools (~100–125 fish) inhabit the
+ * 360° abyss at any moment, keeping the water column spacious and uncrowded.
  */
 const SCHOOL_SPECS: readonly SchoolSpec[] = [
-    // Species 0: Lanternfish Ribbon Stream (4 x 140 = 560)
+    // School 0 — Lanternfish Bioluminescent Ribbon Stream (36 fish, mid-vista)
     {
-        species: 0, count: 140, fishLenMin: 0.34, fishLenMax: 0.48,
-        radX: 16.5, radZ: 21.0, elevY0: 1.8, yAmp: 3.1,
-        delaySpan: 7.8, speed: 1.95, dirSign: 1, tubeR: 1.15, flatY: 0.92,
-        phase0: 0.35, tiltYaw: 0.25, harmRatio: 0.16, bandSel: 0, gain: 0.95, breathAmp: 0.08,
+        species: 0, count: 36, fishLenMin: 0.56, fishLenMax: 0.78,
+        radX: 18.5, radZ: 23.5, elevY0: 2.0, yAmp: 2.8,
+        delaySpan: 6.4, speed: 1.72, dirSign: 1, tubeR: 1.42, flatY: 0.84,
+        phase0: 0.45, tiltYaw: 0.28, harmRatio: 0.16, bandSel: 0, gain: 0.96, breathAmp: 0.09,
+        lifePeriod: 54.0, initPhase: 0.22,
     },
+    // School 1 — Peeper Bioluminescent Pod (34 fish, cohesive breathing pod)
     {
-        species: 0, count: 140, fishLenMin: 0.34, fishLenMax: 0.48,
-        radX: 24.0, radZ: 19.0, elevY0: -2.4, yAmp: 2.8,
-        delaySpan: 8.9, speed: 1.78, dirSign: -1, tubeR: 1.32, flatY: 0.88,
-        phase0: 2.15, tiltYaw: 1.40, harmRatio: 0.18, bandSel: 1, gain: 1.05, breathAmp: 0.08,
+        species: 1, count: 34, fishLenMin: 0.52, fishLenMax: 0.72,
+        radX: 16.2, radZ: 19.8, elevY0: -1.8, yAmp: 2.3,
+        delaySpan: 2.8, speed: 1.30, dirSign: -1, tubeR: 1.80, flatY: 0.90,
+        phase0: 2.10, tiltYaw: 1.55, harmRatio: 0.19, bandSel: 1, gain: 1.08, breathAmp: 0.22,
+        lifePeriod: 50.0, initPhase: 0.06,
     },
+    // School 2 — Glass Hatchetfish Prism Shoal (32 fish, upper-vista banking echelon)
     {
-        species: 0, count: 140, fishLenMin: 0.34, fishLenMax: 0.48,
-        radX: 31.5, radZ: 27.0, elevY0: 6.4, yAmp: 3.9,
-        delaySpan: 9.8, speed: 2.15, dirSign: 1, tubeR: 1.42, flatY: 0.90,
-        phase0: 3.95, tiltYaw: 2.55, harmRatio: 0.15, bandSel: 2, gain: 0.88, breathAmp: 0.07,
+        species: 2, count: 32, fishLenMin: 0.50, fishLenMax: 0.68,
+        radX: 24.5, radZ: 28.5, elevY0: 5.6, yAmp: 3.4,
+        delaySpan: 4.1, speed: 1.88, dirSign: 1, tubeR: 2.18, flatY: 0.36,
+        phase0: 3.65, tiltYaw: 2.75, harmRatio: 0.28, bandSel: 2, gain: 1.12, breathAmp: 0.12,
+        lifePeriod: 60.0, initPhase: 0.42,
     },
+    // School 3 — Deep Lanternfish Counter-Current Stream (34 fish, lower-mid vista)
     {
-        species: 0, count: 140, fishLenMin: 0.34, fishLenMax: 0.48,
-        radX: 21.0, radZ: 33.5, elevY0: -3.6, yAmp: 3.4,
-        delaySpan: 8.4, speed: 1.65, dirSign: -1, tubeR: 1.08, flatY: 0.94,
-        phase0: 5.20, tiltYaw: 4.10, harmRatio: 0.17, bandSel: 0, gain: 0.92, breathAmp: 0.08,
+        species: 0, count: 34, fishLenMin: 0.56, fishLenMax: 0.78,
+        radX: 28.0, radZ: 24.0, elevY0: -3.4, yAmp: 3.0,
+        delaySpan: 6.8, speed: 1.60, dirSign: -1, tubeR: 1.52, flatY: 0.86,
+        phase0: 5.05, tiltYaw: 4.05, harmRatio: 0.17, bandSel: 0, gain: 0.92, breathAmp: 0.08,
+        lifePeriod: 58.0, initPhase: 0.84,
     },
-
-    // Species 1: Peeper Bait-Ball Pod (148 + 146 + 146 = 440)
+    // School 4 — Distant Abyssal Peeper Pod (32 fish, serene outer vista)
     {
-        species: 1, count: 148, fishLenMin: 0.30, fishLenMax: 0.42,
-        radX: 14.2, radZ: 17.5, elevY0: 0.8, yAmp: 2.4,
-        delaySpan: 2.15, speed: 1.35, dirSign: 1, tubeR: 1.85, flatY: 0.95,
-        phase0: 1.10, tiltYaw: 0.85, harmRatio: 0.19, bandSel: 0, gain: 1.18, breathAmp: 0.24,
-    },
-    {
-        species: 1, count: 146, fishLenMin: 0.30, fishLenMax: 0.42,
-        radX: 23.5, radZ: 20.5, elevY0: 5.2, yAmp: 3.2,
-        delaySpan: 2.50, speed: 1.52, dirSign: -1, tubeR: 2.18, flatY: 0.92,
-        phase0: 3.15, tiltYaw: 2.20, harmRatio: 0.21, bandSel: 1, gain: 1.12, breathAmp: 0.26,
-    },
-    {
-        species: 1, count: 146, fishLenMin: 0.30, fishLenMax: 0.42,
-        radX: 30.5, radZ: 26.0, elevY0: -2.6, yAmp: 2.9,
-        delaySpan: 2.75, speed: 1.24, dirSign: 1, tubeR: 2.30, flatY: 0.96,
-        phase0: 4.90, tiltYaw: 3.75, harmRatio: 0.18, bandSel: 2, gain: 1.08, breathAmp: 0.22,
-    },
-
-    // Species 2: Glass Hatchetfish Flash Shoal (3 x 120 = 360)
-    {
-        species: 2, count: 120, fishLenMin: 0.28, fishLenMax: 0.40,
-        radX: 15.8, radZ: 22.5, elevY0: 3.6, yAmp: 3.6,
-        delaySpan: 4.1, speed: 2.25, dirSign: -1, tubeR: 2.15, flatY: 0.30,
-        phase0: 0.85, tiltYaw: 1.15, harmRatio: 0.32, bandSel: 2, gain: 1.22, breathAmp: 0.12,
-    },
-    {
-        species: 2, count: 120, fishLenMin: 0.28, fishLenMax: 0.40,
-        radX: 27.0, radZ: 22.0, elevY0: 8.8, yAmp: 4.2,
-        delaySpan: 4.8, speed: 2.05, dirSign: 1, tubeR: 2.45, flatY: 0.28,
-        phase0: 2.85, tiltYaw: 2.95, harmRatio: 0.34, bandSel: 1, gain: 1.15, breathAmp: 0.12,
-    },
-    {
-        species: 2, count: 120, fishLenMin: 0.28, fishLenMax: 0.40,
-        radX: 36.5, radZ: 29.0, elevY0: -1.4, yAmp: 3.5,
-        delaySpan: 4.4, speed: 1.88, dirSign: -1, tubeR: 2.30, flatY: 0.32,
-        phase0: 4.65, tiltYaw: 4.85, harmRatio: 0.30, bandSel: 0, gain: 1.05, breathAmp: 0.10,
-    },
-
-    // Species 3: Curious Close-Escort Micro-Pod (3 x 80 = 240)
-    {
-        species: 3, count: 80, fishLenMin: 0.18, fishLenMax: 0.26,
-        radX: 4.8, radZ: 6.2, elevY0: 0.4, yAmp: 1.1,
-        delaySpan: 2.8, speed: 1.12, dirSign: 1, tubeR: 0.82, flatY: 0.86,
-        phase0: 1.65, tiltYaw: 0.55, harmRatio: 0.22, bandSel: 1, gain: 0.90, breathAmp: 0.14,
-    },
-    {
-        species: 3, count: 80, fishLenMin: 0.18, fishLenMax: 0.26,
-        radX: 7.4, radZ: 5.6, elevY0: 2.2, yAmp: 1.25,
-        delaySpan: 3.3, speed: 1.28, dirSign: -1, tubeR: 0.98, flatY: 0.82,
-        phase0: 3.70, tiltYaw: 2.45, harmRatio: 0.24, bandSel: 2, gain: 0.88, breathAmp: 0.14,
-    },
-    {
-        species: 3, count: 80, fishLenMin: 0.18, fishLenMax: 0.26,
-        radX: 8.4, radZ: 7.8, elevY0: -0.9, yAmp: 1.0,
-        delaySpan: 3.0, speed: 1.02, dirSign: 1, tubeR: 1.10, flatY: 0.88,
-        phase0: 5.55, tiltYaw: 4.35, harmRatio: 0.20, bandSel: 0, gain: 0.84, breathAmp: 0.15,
+        species: 1, count: 32, fishLenMin: 0.54, fishLenMax: 0.74,
+        radX: 32.0, radZ: 27.5, elevY0: 3.2, yAmp: 2.9,
+        delaySpan: 3.1, speed: 1.24, dirSign: 1, tubeR: 1.96, flatY: 0.92,
+        phase0: 1.35, tiltYaw: 5.15, harmRatio: 0.18, bandSel: 1, gain: 1.02, breathAmp: 0.20,
+        lifePeriod: 64.0, initPhase: 0.34,
     },
 ];
 
+const TOTAL_FISH_COUNT = SCHOOL_SPECS.reduce((acc, s) => acc + s.count, 0);
+const TOTAL_POINT_COUNT = TOTAL_FISH_COUNT * POINTS_PER_FISH;
+
+/**
+ * 18-point 3D sculpted bioluminescent fish template:
+ * [lx, ly, u01 (0=snout..1=tail), pointSizeMul, partRole, haloWeight]
+ * partRole:
+ *   0 = Snout & central neural/lateral-line spine
+ *   1 = Paired glowing golden/aqua eyes
+ *   2 = Warm molten-amber / coral visceral heart & ventral photophore pearls
+ *   3 = Dorsal fin crest & forked caudal V-tail flukes
+ *   4 = Paired lateral pectoral hydrofoil wing-fins (rowing flutter)
+ */
+const FISH_ANATOMY_PARTS: ReadonlyArray<readonly [number, number, number, number, number, number]> = [
+    // 1 Snout tip (partRole = 0)
+    [0.000, +0.005, 0.00, 0.92, 0.0, 0.78],
+    // 2 Paired bioluminescent eyes (partRole = 1)
+    [+0.064, +0.048, 0.13, 1.28, 1.0, 0.96],
+    [-0.064, +0.048, 0.13, 1.28, 1.0, 0.96],
+    // 4 Central neural / lateral-line spine beads (partRole = 0)
+    [0.000, +0.032, 0.24, 1.08, 0.0, 0.92],
+    [0.000, +0.024, 0.40, 1.06, 0.0, 0.90],
+    [0.000, +0.012, 0.57, 0.96, 0.0, 0.84],
+    [0.000,  0.000, 0.73, 0.88, 0.0, 0.78],
+    // 3 Warm visceral heart & ventral photophore core pearls (partRole = 2)
+    [0.000, -0.058, 0.23, 1.16, 2.0, 1.12],
+    [0.000, -0.078, 0.37, 1.22, 2.0, 1.18],
+    [0.000, -0.055, 0.52, 0.98, 2.0, 0.96],
+    // 2 Dorsal fin crest points (partRole = 3)
+    [0.000, +0.155, 0.31, 0.88, 3.0, 1.04],
+    [0.000, +0.130, 0.47, 0.82, 3.0, 0.98],
+    // 2 Paired lateral pectoral hydrofoil wing-fins (partRole = 4)
+    [+0.165, -0.028, 0.27, 0.94, 4.0, 1.06],
+    [-0.165, -0.028, 0.27, 0.94, 4.0, 1.06],
+    // 4 Forked caudal V-tail flukes (partRole = 3)
+    [0.000, +0.092, 0.86, 0.86, 3.0, 0.92],
+    [0.000, -0.088, 0.86, 0.86, 3.0, 0.92],
+    [0.000, +0.185, 1.00, 0.80, 3.0, 0.96],
+    [0.000, -0.175, 1.00, 0.80, 3.0, 0.96],
+];
+
 // ============================================================================
-// Shaders: 3D Streamlined Cross-Hydrofoil Fish + Banking Flash + EFU-Free Frag
+// Shaders: Dual-Pass Bioluminescent Particle Fish + Spore Emergence + EFU-Free Frag
 // ============================================================================
 
 const BIO_FISH_VERT = /* glsl */ `
@@ -156,31 +157,41 @@ const BIO_FISH_VERT = /* glsl */ `
 #define COLOSSUS_REPEL_SLOTS ${SPATIAL_COLOSSUS_REPEL_SLOTS}
 #define TAU 6.2831853
 
-// Per-vertex fish template: position = (lx, ly, u01 snout->tail)
-attribute vec2 aFishUv;     // (u01, signedV in [-1..+1])
-// Per-instance static attributes (0 per-frame uploads)
-attribute vec4 aInstSchool; // (schoolIdx, rank01, fishLen, speciesId)
-attribute vec4 aInstOffset; // (latX, latY, swimPhase0, indivSeed)
+// position: (lx, ly, u01 snout->tail)
+attribute vec4 aPartMeta;   // (pointSizeMul, partRole, haloWeight, partSeed)
+attribute vec4 aFishSchool; // (schoolIdx, rank01, fishLen, speciesId)
+attribute vec4 aFishOffset; // (latX, latY, swimPhase0, indivSeed)
 
 uniform float uTime;
 uniform float uSwimClock;
 uniform float uTailClock;
 uniform float uWeight;
 uniform float uCalmScale;
+uniform float uGlowPass;
+uniform float uViewportHeight;
 uniform vec3 uAnchor;
+
+uniform vec3 uBioCyan;
+uniform vec3 uBioViolet;
+uniform vec3 uBioEmerald;
+uniform vec3 uBioAmber;
+uniform vec3 uBioRose;
+uniform vec3 uThemePrimary;
+uniform vec3 uThemeAccent;
+uniform vec3 uThemeSecondary;
+
 uniform vec4 uSchoolOrbitA[SCHOOL_COUNT]; // (radX, radZ, elevY0, omega)
 uniform vec4 uSchoolOrbitB[SCHOOL_COUNT]; // (phase0, delaySpan, yAmp, harmRatio)
 uniform vec4 uSchoolOrbitC[SCHOOL_COUNT]; // (tiltYaw, bandSel, gain, breathAmp)
+uniform vec2 uSchoolLife[SCHOOL_COUNT];   // (lifePeriod, lifeOffset)
 uniform vec4 uColossusRepel[COLOSSUS_REPEL_SLOTS]; // (worldX, worldY, worldZ, radius)
 uniform vec4 uPartRippleSrc[RIPPLE_COUNT];   // xyz: unitSphereDir, w: birthTime
 uniform vec4 uPartRippleShape[RIPPLE_COUNT]; // x: strength, y: speed, z: width, w: wavenumber
 
-varying vec2 vUv;
-varying float vSpecies;
+varying vec3 vColor;
 varying float vAlpha;
-varying float vSilverFlash;
-varying float vStartleFlash;
-varying float vIndivSeed;
+varying float vSoftness;
+varying float vPulse;
 
 ${GLSL_LYRIC_CORRIDOR_FN}
 
@@ -212,31 +223,44 @@ vec3 evalSchoolOrbit(vec4 oA, vec4 oB, vec4 oC, float t) {
     return vec3(lx * cy - lz * sy, ly, lx * sy + lz * cy);
 }
 
-void cullVert() {
+void cullPoint() {
+    gl_PointSize = 0.0;
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-    vUv = vec2(0.0);
-    vSpecies = 0.0;
+    vColor = vec3(0.0);
     vAlpha = 0.0;
-    vSilverFlash = 0.0;
-    vStartleFlash = 0.0;
-    vIndivSeed = 0.0;
+    vSoftness = 0.0;
+    vPulse = 0.0;
 }
 
 void main() {
     if (uWeight <= 0.003) {
-        cullVert();
+        cullPoint();
         return;
     }
 
-    int sIdx = int(aInstSchool.x + 0.5);
-    float rank01 = aInstSchool.y;
-    float fishLen = aInstSchool.z;
-    float species = aInstSchool.w;
+    int sIdx = int(aFishSchool.x + 0.5);
+    float rank01 = aFishSchool.y;
+    float fishLen = aFishSchool.z;
+    float species = aFishSchool.w;
 
-    float latX = aInstOffset.x;
-    float latY = aInstOffset.y;
-    float swimPhase0 = aInstOffset.z;
-    float indivSeed = aInstOffset.w;
+    // Staggered school cruise lifecycle (~72% active window, leader-to-tail organic emergence & dissolution)
+    vec2 sLife = uSchoolLife[sIdx];
+    float localCyc = fract((uTime + sLife.y) / max(sLife.x, 10.0) - rank01 * 0.045);
+    float schoolFade = smoothstep(0.00, 0.11, localCyc) * (1.0 - smoothstep(0.62, 0.74, localCyc));
+    if (schoolFade <= 0.003) {
+        cullPoint();
+        return;
+    }
+
+    float pointSizeMul = aPartMeta.x;
+    float partRole = aPartMeta.y;
+    float haloWeight = aPartMeta.z;
+    float partSeed = aPartMeta.w;
+
+    float latX = aFishOffset.x;
+    float latY = aFishOffset.y;
+    float swimPhase0 = aFishOffset.z;
+    float indivSeed = aFishOffset.w;
 
     vec4 oA = uSchoolOrbitA[sIdx];
     vec4 oB = uSchoolOrbitB[sIdx];
@@ -260,7 +284,7 @@ void main() {
     vec3 right0 = normalize(cross(fwd, upRef));
     vec3 up0 = cross(right0, fwd);
 
-    float bankAngle = clamp(dot(curv, right0) * 32.0, -0.82, 0.82);
+    float bankAngle = clamp(dot(curv, right0) * 30.0, -0.76, 0.76);
     float cb = cos(bankAngle);
     float sb = sin(bankAngle);
     vec3 fRight = right0 * cb + up0 * sb;
@@ -281,13 +305,13 @@ void main() {
     audioSwell *= oC.z;
     float startle = clamp(abs(audioSwell), 0.0, 1.35);
 
-    // Cross-section placement (with bait-ball breathing inward/outward on music/startle)
-    float breathWave = sin(uSwimClock * 1.15 + float(sIdx) * 1.37) * oC.w * 0.45;
-    float tighten = 1.0 + breathWave - oC.w * 0.85 * smoothstep(0.08, 0.90, startle);
-    float driftJit = 0.09 * sin(uSwimClock * 1.6 + swimPhase0);
+    // Cross-section placement (with gentle pod breathing on music/startle)
+    float breathWave = sin(uSwimClock * 1.10 + float(sIdx) * 1.37) * oC.w * 0.45;
+    float tighten = 1.0 + breathWave - oC.w * 0.78 * smoothstep(0.08, 0.90, startle);
+    float driftJit = 0.09 * sin(uSwimClock * 1.5 + swimPhase0);
     vec3 fishCenter = uAnchor + pCurr
                     + fRight * (latX * tighten + driftJit)
-                    + fUp * (latY * tighten + 0.07 * cos(uSwimClock * 1.35 + swimPhase0));
+                    + fUp * (latY * tighten + 0.07 * cos(uSwimClock * 1.3 + swimPhase0));
 
     // Leviathan Parting (uColossusRepel[3]): smooth outward displacement, heading steer & tail boost
     vec3 repelPush = vec3(0.0);
@@ -318,59 +342,177 @@ void main() {
     }
 
     // Audio wave-packet startle forward dart
-    fishCenter += fwd * (smoothstep(0.08, 0.95, startle) * 0.30 * fishLen);
+    fishCenter += fwd * (smoothstep(0.08, 0.95, startle) * 0.28 * fishLen);
 
-    // Species body aspect shaping & continuous Carangiform spinal bending along u = position.z
+    // Species body aspect shaping, pectoral rowing flutter & Carangiform spinal bending
     float lx = position.x;
     float ly = position.y;
     float u = position.z;
 
-    if (species > 1.5 && species < 2.5) {
-        // Species 2: Glass Hatchetfish — taller 1.32x diamond silhouette
-        ly *= 1.32;
-        lx *= 0.86;
-    } else if (species > 0.5 && species < 1.5) {
-        // Species 1: Peeper — rounder 1.15x profile
-        ly *= 1.15;
-        lx *= 1.12;
+    if (species > 1.5) {
+        // Species 2: Glass Hatchetfish — taller diamond silhouette
+        ly *= 1.30;
+        lx *= 0.88;
+    } else if (species > 0.5) {
+        // Species 1: Peeper — rounder profile & prominent eye
+        ly *= 1.18;
+        lx *= 1.08;
+        if (partRole > 0.5 && partRole < 1.5) {
+            pointSizeMul *= 1.18;
+        }
     }
 
-    float tailAmp = (0.092 + 0.028 * indivSeed) * (1.0 + 0.52 * startle + 0.78 * parting);
-    float spineBend = (u * u) * tailAmp * sin(uTailClock * (9.2 + 2.4 * indivSeed) - u * 4.5 + swimPhase0);
+    if (partRole > 3.5) {
+        // Paired lateral pectoral hydrofoil wing-fins rowing gently
+        float rowWave = sin(uTailClock * 4.6 + swimPhase0);
+        ly += 0.048 * rowWave;
+        lx *= (0.92 + 0.10 * cos(uTailClock * 4.6 + swimPhase0));
+    }
+
+    float tailAmp = (0.095 + 0.028 * indivSeed) * (1.0 + 0.48 * startle + 0.72 * parting);
+    float spineBend = (0.015 + 0.985 * u * u) * tailAmp
+                    * sin(uTailClock * (8.6 + 2.2 * indivSeed) - u * 4.6 + swimPhase0);
 
     vec3 worldPos = fishCenter
-                  - fwd * (u * fishLen)
+                  + fwd * ((0.35 - u) * fishLen)
                   + fRight * ((lx + spineBend) * fishLen)
                   + fUp * (ly * fishLen);
 
-    float corridor = evalLyricCorridorClearance(worldPos - uAnchor, 0.88);
-    float camDist = distance(worldPos, cameraPosition);
-    float nearFade = smoothstep(1.35, 2.45, camDist);
-    float farFade = 1.0 - smoothstep(58.0, 82.0, camDist);
-    float alpha = nearFade * farFade * corridor * uWeight * uCalmScale;
+    // Soft bioluminescent spore coalescence & dissolution during school fade-in / fade-out
+    float disperse = (1.0 - schoolFade) * (1.0 - schoolFade);
+    if (disperse > 0.001) {
+        vec3 dispDir = vec3(
+            sin(partSeed * 19.13 + indivSeed * 7.7),
+            cos(partSeed * 13.71 - indivSeed * 5.3),
+            sin(partSeed * 23.37 + u * 4.1)
+        );
+        worldPos += dispDir * (disperse * 0.62);
+        pointSizeMul *= (1.0 + disperse * 0.35);
+    }
 
-    if (alpha < 0.004) {
-        cullVert();
+    float corridor = evalLyricCorridorClearance(worldPos - uAnchor, 0.94);
+    float camDist = distance(worldPos, cameraPosition);
+    float nearFade = smoothstep(2.2, 3.6, camDist);
+    float farFade = 1.0 - smoothstep(64.0, 88.0, camDist);
+    float depthT = smoothstep(16.0, 62.0, camDist);
+
+    float life = nearFade * farFade * corridor * schoolFade * uWeight * uCalmScale;
+    life *= mix(1.0, 0.82, depthT);
+
+    if (life < 0.0035) {
+        cullPoint();
         return;
     }
 
-    // Synchronized banking silver-aqua flash wave when lateral flank catches view angle
+    vec4 mvPos = viewMatrix * vec4(worldPos, 1.0);
+    if (mvPos.z >= -0.08) {
+        cullPoint();
+        return;
+    }
+
+    // Synchronized banking shimmer when turning school catches view angle
     vec3 toCam = cameraPosition - fishCenter;
     float toCamLen = length(toCam);
     vec3 viewDir = toCamLen > 1e-4 ? (toCam / toCamLen) : vec3(0.0, 0.0, 1.0);
     float flankAlign = abs(dot(fRight, viewDir));
-    float turnIntensity = smoothstep(0.10, 0.65, abs(bankAngle));
-    float silverFlash = turnIntensity * flankAlign * flankAlign
-                      * (species > 1.5 && species < 2.5 ? 1.25 : 0.78);
+    float turnIntensity = smoothstep(0.12, 0.65, abs(bankAngle));
+    float silverFlash = turnIntensity * flankAlign * flankAlign * (species > 1.5 ? 0.55 : 0.34);
+    float startleFlash = smoothstep(0.08, 0.85, startle) * 0.45 + parting * 0.42;
 
-    vUv = aFishUv;
-    vSpecies = species;
-    vAlpha = alpha;
-    vSilverFlash = silverFlash;
-    vStartleFlash = smoothstep(0.08, 0.85, startle) * 0.65 + parting * 0.50;
-    vIndivSeed = indivSeed;
+    // Unified 5-stop deep-sea bioluminescent palette harmonized with theme vibrantColors
+    float neuralRun = 0.5 + 0.5 * sin(u * 8.5 - uTime * 3.4 + swimPhase0);
+    vec3 bioCol;
+    vec3 themeRef;
+    float softness = 0.24;
+    float roleAlpha = 0.82;
 
-    gl_Position = projectionMatrix * viewMatrix * vec4(worldPos, 1.0);
+    if (species < 0.5) {
+        // Species 0: Lanternfish Ribbon — Ghost-Cyan to Bioluminescent Violet + Molten-Amber photophores
+        themeRef = uThemeAccent;
+        if (partRole > 0.5 && partRole < 1.5) {
+            bioCol = vec3(0.95, 0.84, 0.46); // warm golden lantern eye
+            softness = 0.14;
+            roleAlpha = 0.92;
+        } else if (partRole > 1.5 && partRole < 2.5) {
+            bioCol = mix(uBioAmber, uBioCyan, 0.32 + 0.24 * neuralRun); // glowing photophore belly core
+            softness = 0.22;
+            roleAlpha = 0.88;
+        } else if (partRole > 2.5) {
+            bioCol = mix(uBioCyan, uBioViolet, 0.45 + 0.35 * u); // translucent gossamer fins & V-tail
+            softness = 0.38;
+            roleAlpha = 0.72;
+        } else {
+            bioCol = mix(uBioCyan, uBioViolet, 0.22 + 0.48 * u); // neural spine
+        }
+    } else if (species < 1.5) {
+        // Species 1: Peeper Pod — Deep Sea-Emerald & Ghost-Cyan + iconic Golden Peeper Eye + Amber-Rose heart
+        themeRef = uThemePrimary;
+        if (partRole > 0.5 && partRole < 1.5) {
+            bioCol = vec3(0.96, 0.82, 0.36); // iconic Subnautica Peeper golden eye
+            softness = 0.12;
+            roleAlpha = 0.94;
+        } else if (partRole > 1.5 && partRole < 2.5) {
+            bioCol = mix(uBioAmber, uBioRose, 0.42); // warm visceral heart core (matches Clione Sea Angel)
+            softness = 0.22;
+            roleAlpha = 0.90;
+        } else if (partRole > 2.5) {
+            bioCol = mix(uBioEmerald, uBioCyan, 0.52); // emerald-aqua fin membrane
+            softness = 0.36;
+            roleAlpha = 0.74;
+        } else {
+            bioCol = mix(uBioEmerald, uBioCyan, 0.35 + 0.45 * (1.0 - u));
+        }
+    } else {
+        // Species 2: Glass Hatchetfish — Bioluminescent Violet & Ghost-Cyan + Coral-Rose visceral core
+        themeRef = uThemeSecondary;
+        if (partRole > 0.5 && partRole < 1.5) {
+            bioCol = vec3(0.86, 0.92, 0.58);
+            softness = 0.14;
+            roleAlpha = 0.90;
+        } else if (partRole > 1.5 && partRole < 2.5) {
+            bioCol = mix(uBioRose, uBioAmber, 0.35);
+            softness = 0.24;
+            roleAlpha = 0.88;
+        } else if (partRole > 2.5) {
+            bioCol = mix(uBioViolet, uBioCyan, 0.58);
+            softness = 0.40;
+            roleAlpha = 0.70;
+        } else {
+            bioCol = mix(uBioViolet, uBioCyan, 0.30 + 0.48 * neuralRun);
+        }
+    }
+
+    vec3 col = mix(bioCol, themeRef, 0.22);
+    float pulseBoost = clamp(0.18 * neuralRun + silverFlash + startleFlash, 0.0, 1.15);
+    col = col * (0.96 + 0.26 * pulseBoost) + vec3(0.05, 0.09, 0.11) * silverFlash;
+    col *= mix(1.02, 1.24, depthT);
+
+    float glowAlpha = life * (0.28 * haloWeight + 0.32 * pulseBoost) * 0.82;
+    float coreAlpha = life * min(0.92, roleAlpha + 0.18 * pulseBoost) * 0.86;
+    vAlpha = uGlowPass > 0.5 ? glowAlpha : coreAlpha;
+
+    if (vAlpha < 0.003) {
+        cullPoint();
+        return;
+    }
+
+    // Dual-4K Micro-OLED PPD-calibrated point size projection (matches SpatialPulseParticles & Colossus)
+    float fishScale = mix(1.0, fishLen / 0.64, 0.65);
+    float baseWorldSize = 0.044 * fishScale * pointSizeMul * (1.0 + 0.16 * pulseBoost);
+    float glowExpand = mix(1.0, 2.45, uGlowPass);
+    float distSizeFactor = mix(1.0, 1.42, depthT);
+    float sizeWorld = baseWorldSize * glowExpand * distSizeFactor;
+
+    float effVH = min(uViewportHeight, 1600.0) + max(0.0, uViewportHeight - 1600.0) * 0.25;
+    float projectedPx = sizeWorld * effVH * projectionMatrix[1][1] * 0.5 / (-mvPos.z);
+    float minPx = mix(1.85, 3.10, uGlowPass);
+    float maxPx = mix(11.5, 22.0, uGlowPass);
+    gl_PointSize = clamp(projectedPx, minPx, maxPx);
+    gl_Position = projectionMatrix * mvPos;
+
+    vColor = col;
+    vSoftness = softness;
+    vPulse = pulseBoost;
 }
 `;
 
@@ -378,154 +520,58 @@ void main() {
 const BIO_FISH_FRAG = /* glsl */ `
 precision highp float;
 
-uniform vec3 uThemePrimary;
-uniform vec3 uThemeAccent;
-uniform vec3 uThemeSecondary;
+uniform float uGlowPass;
 
-varying vec2 vUv;
-varying float vSpecies;
+varying vec3 vColor;
 varying float vAlpha;
-varying float vSilverFlash;
-varying float vStartleFlash;
-varying float vIndivSeed;
+varying float vSoftness;
+varying float vPulse;
 
 void main() {
-    if (vAlpha <= 0.004) discard;
+    if (vAlpha <= 0.0025) discard;
 
-    float u = vUv.x;
-    float v = vUv.y;
-    float absV = abs(v);
+    vec2 pt = gl_PointCoord - vec2(0.5);
+    float r2 = dot(pt, pt);
+    if (r2 > 0.25) discard;
+    float t = 1.0 - r2 * 4.0;
+    float t2 = t * t;
 
-    // Soft fin-edge alpha + translucent forked caudal tail
-    float edgeFade = 1.0 - smoothstep(0.76, 1.02, absV);
-    float tailSheer = mix(1.0, 0.58, smoothstep(0.70, 0.98, u));
-    float snoutSoft = smoothstep(0.0, 0.05, u);
+    if (uGlowPass > 0.5) {
+        // Soft bioluminescent aura / fin-membrane halo pass (AdditiveBlending, renderOrder -85)
+        float halo = t2 * (0.62 + 0.38 * t);
+        float alpha = min(0.135, halo * vAlpha * 0.44);
+        if (alpha < 0.0022) discard;
 
-    // Glowing golden-cyan Peeper / Lantern eye around (0.16, 0.14) — pure FMA squared distance
-    float isPeeper = step(0.5, vSpecies) * step(vSpecies, 1.5);
-    float eu = (u - 0.16) * mix(14.0, 10.2, isPeeper);
-    float ev = (v - 0.14) * mix(4.2, 3.0, isPeeper);
-    float eyeT = max(0.0, 1.0 - (eu * eu + ev * ev));
-    float eyeGlow = eyeT * eyeT;
-
-    // Ventral photophore pearl chain (v < -0.26 && u in 0.22..0.70)
-    float bellyMask = smoothstep(-0.22, -0.32, v) * (1.0 - smoothstep(-0.88, -0.98, v))
-                    * smoothstep(0.20, 0.25, u) * (1.0 - smoothstep(0.67, 0.72, u));
-    float pWave = 0.5 + 0.5 * sin(u * 40.0 + vIndivSeed * 6.2831853);
-    float pWave2 = pWave * pWave;
-    float photophores = bellyMask * pWave2 * pWave2;
-
-    // Lateral line subtle bioluminescent stripe (near v == 0)
-    float latT = max(0.0, 1.0 - absV * 3.8);
-    float lateralStripe = latT * latT * smoothstep(0.14, 0.28, u) * (1.0 - smoothstep(0.72, 0.92, u));
-
-    // Species bioluminescent palettes blended 20% with theme colors
-    vec3 bodyCol;
-    vec3 stripeCol;
-    vec3 eyeCol;
-    float baseOpacity = 0.84;
-
-    if (vSpecies < 0.5) {
-        // Species 0: Lanternfish Ribbon Stream — deep sapphire-cyan + turquoise photophores
-        vec3 basePal = mix(vec3(0.12, 0.54, 0.82), vec3(0.18, 0.76, 0.88), 1.0 - u);
-        bodyCol = mix(basePal, uThemeAccent, 0.20);
-        stripeCol = vec3(0.32, 0.90, 0.94);
-        eyeCol = vec3(0.92, 0.86, 0.46);
-    } else if (vSpecies < 1.5) {
-        // Species 1: Peeper Bait-Ball Pod — oceanic teal-indigo + iconic golden Peeper eye
-        vec3 basePal = mix(vec3(0.16, 0.68, 0.80), vec3(0.24, 0.48, 0.86), u);
-        bodyCol = mix(basePal, uThemePrimary, 0.20);
-        stripeCol = vec3(0.38, 0.90, 0.84);
-        eyeCol = vec3(0.96, 0.82, 0.34);
-    } else if (vSpecies < 2.5) {
-        // Species 2: Glass Hatchetfish Flash Shoal — translucent silver-aqua
-        vec3 basePal = mix(vec3(0.42, 0.78, 0.88), vec3(0.54, 0.68, 0.92), u);
-        bodyCol = mix(basePal, uThemeSecondary, 0.20);
-        stripeCol = vec3(0.68, 0.92, 0.98);
-        eyeCol = vec3(0.72, 0.94, 0.96);
-        baseOpacity = 0.66;
-    } else {
-        // Species 3: Curious Close-Escort Micro-Pod — emerald-aqua bioluminescence
-        vec3 basePal = mix(vec3(0.20, 0.80, 0.74), vec3(0.28, 0.64, 0.88), u);
-        bodyCol = mix(basePal, uThemeAccent, 0.20);
-        stripeCol = vec3(0.46, 0.94, 0.86);
-        eyeCol = vec3(0.94, 0.84, 0.48);
-        baseOpacity = 0.78;
+        vec3 glowCol = min(vColor * 0.90, vec3(0.58));
+        gl_FragColor = vec4(glowCol, alpha);
+        #include <colorspace_fragment>
+        gl_FragColor.rgb = min(gl_FragColor.rgb, vec3(0.58));
+        return;
     }
 
-    // Dorsal shading (slightly deeper on back, luminous along belly/lateral line)
-    float dorsalShade = 0.84 + 0.16 * (1.0 - smoothstep(0.0, 0.85, v));
-    vec3 col = bodyCol * dorsalShade;
-    col = mix(col, stripeCol, lateralStripe * 0.42);
-    col += vec3(0.48, 0.92, 0.98) * (photophores * 0.46);
-    col = mix(col, eyeCol, eyeGlow * 0.88);
+    // Crisp-yet-velvety bioluminescent anatomical core pass (NormalBlending, renderOrder -86)
+    float t4 = t2 * t2;
+    float sharpCore = mix(t4 * t2, t4, vSoftness) * 0.74;
+    float softRim = t2 * (0.65 + 0.35 * t) * 0.32;
+    float alpha = min(0.90, (sharpCore + softRim) * vAlpha);
+    if (alpha < 0.005) discard;
 
-    // Synchronized banking silver-aqua flash + audio/parting bioluminescent flash
-    col += vec3(0.60, 0.90, 0.96) * (vSilverFlash * 0.48);
-    col *= (1.0 + vStartleFlash * 0.32);
-
-    float alpha = vAlpha * baseOpacity * tailSheer * (0.35 + 0.65 * edgeFade) * (0.45 + 0.55 * snoutSoft);
-    alpha = min(0.92, alpha + eyeGlow * 0.22 + vSilverFlash * 0.18 + photophores * 0.14);
-    if (alpha < 0.008) discard;
-
-    gl_FragColor = vec4(col, alpha);
+    vec3 outCol = min(vColor * (0.90 + 0.16 * sharpCore + 0.12 * vPulse), vec3(0.72));
+    gl_FragColor = vec4(outCol, alpha);
     #include <colorspace_fragment>
     gl_FragColor.rgb = min(gl_FragColor.rgb, vec3(0.72));
 }
 `;
 
 // ============================================================================
-// Geometry Builder: 12-Vertex / 10-Triangle 3D Cross-Hydrofoil + 1,600 Instances
+// Geometry Builder: 168 Sculpted 18-Point Bioluminescent Fish = 3,024 Points
 // ============================================================================
 
-const buildBioFishSchoolsGeometry = (): THREE.InstancedBufferGeometry => {
-    // 12-vertex 3D cross-hydrofoil + forked V-tail template: (lx, ly, u01)
-    const templatePos = new Float32Array([
-        0.0, 0.0, 0.0,         // 0: snout
-        0.0, +0.155, 0.20,     // 1: anterior dorsal
-        0.0, -0.145, 0.20,     // 2: anterior ventral
-        0.0, +0.215, 0.44,     // 3: mid dorsal crest
-        0.0, -0.155, 0.46,     // 4: mid ventral keel
-        0.0, 0.0, 0.74,        // 5: caudal peduncle
-        0.0, +0.210, 1.00,     // 6: upper forked tail tip
-        0.0, -0.200, 1.00,     // 7: lower forked tail tip
-        0.0, 0.0, 0.87,        // 8: tail fork notch
-        +0.135, -0.015, 0.28,  // 9: right pectoral hydrofoil
-        -0.135, -0.015, 0.28,  // 10: left pectoral hydrofoil
-        0.0, +0.045, 0.30,     // 11: dorsal spine ridge
-    ]);
-
-    const templateUv = new Float32Array([
-        0.00, 0.0,    // 0
-        0.20, +0.85,  // 1
-        0.20, -0.85,  // 2
-        0.44, +1.0,   // 3
-        0.46, -1.0,   // 4
-        0.74, 0.0,    // 5
-        1.00, +1.0,   // 6
-        1.00, -1.0,   // 7
-        0.87, 0.0,    // 8
-        0.28, +0.30,  // 9
-        0.28, -0.30,  // 10
-        0.30, +0.25,  // 11
-    ]);
-
-    // 10 triangles (30 indices)
-    const indices = new Uint16Array([
-        0, 1, 2,
-        1, 3, 2,
-        2, 3, 4,
-        3, 5, 4,
-        5, 6, 8,
-        5, 8, 7,
-        0, 9, 11,
-        9, 5, 11,
-        0, 11, 10,
-        11, 5, 10,
-    ]);
-
-    const instSchool = new Float32Array(TOTAL_FISH_COUNT * 4);
-    const instOffset = new Float32Array(TOTAL_FISH_COUNT * 4);
+const buildBioFishSchoolsGeometry = (): THREE.BufferGeometry => {
+    const positions = new Float32Array(TOTAL_POINT_COUNT * 3);
+    const partMetas = new Float32Array(TOTAL_POINT_COUNT * 4);
+    const fishSchools = new Float32Array(TOTAL_POINT_COUNT * 4);
+    const fishOffsets = new Float32Array(TOTAL_POINT_COUNT * 4);
 
     let ptr = 0;
     for (let si = 0; si < SCHOOL_SPECS.length; si += 1) {
@@ -540,17 +586,14 @@ const buildBioFishSchoolsGeometry = (): THREE.InstancedBufferGeometry => {
             const rPhase = seeded01(fi, salt + 5);
             const rSeed = seeded01(fi, salt + 6);
 
-            // Smooth rank distribution along the ribbon/pod with subtle organic jitter
-            const rank01 = Math.min(1, Math.max(0, (fi + rRank * 0.85) / spec.count));
+            const rank01 = Math.min(1, Math.max(0, (fi + rRank * 0.82) / spec.count));
             const fishLen = spec.fishLenMin + rLen * (spec.fishLenMax - spec.fishLenMin);
 
-            // Cross-section distribution:
-            // - Taper slightly at front/back of ribbon/pod for natural teardrop school silhouette
-            const taper = 0.55 + 0.45 * Math.sin(rank01 * Math.PI);
+            // Taper slightly at front/back of ribbon/pod for natural school silhouette
+            const taper = 0.52 + 0.48 * Math.sin(rank01 * Math.PI);
             let latX: number;
             let latY: number;
             if (spec.species === 2) {
-                // Glass Hatchetfish echelon sheet cross-section: wide latX, flatter latY
                 latX = (rRad * 2.0 - 1.0) * spec.tubeR * taper;
                 latY = (rAng * 2.0 - 1.0) * spec.tubeR * spec.flatY * taper;
             } else {
@@ -560,27 +603,42 @@ const buildBioFishSchoolsGeometry = (): THREE.InstancedBufferGeometry => {
                 latY = Math.sin(ang) * rad * spec.flatY;
             }
 
-            const i4 = ptr * 4;
-            instSchool[i4] = si;
-            instSchool[i4 + 1] = rank01;
-            instSchool[i4 + 2] = fishLen;
-            instSchool[i4 + 3] = spec.species;
+            const swimPhase0 = rPhase * TAU;
 
-            instOffset[i4] = latX;
-            instOffset[i4 + 1] = latY;
-            instOffset[i4 + 2] = rPhase * TAU;
-            instOffset[i4 + 3] = rSeed;
-            ptr += 1;
+            for (let pi = 0; pi < POINTS_PER_FISH; pi += 1) {
+                const part = FISH_ANATOMY_PARTS[pi]!;
+                const i3 = ptr * 3;
+                const i4 = ptr * 4;
+
+                positions[i3] = part[0];
+                positions[i3 + 1] = part[1];
+                positions[i3 + 2] = part[2];
+
+                partMetas[i4] = part[3];
+                partMetas[i4 + 1] = part[4];
+                partMetas[i4 + 2] = part[5];
+                partMetas[i4 + 3] = seeded01(ptr, 8831);
+
+                fishSchools[i4] = si;
+                fishSchools[i4 + 1] = rank01;
+                fishSchools[i4 + 2] = fishLen;
+                fishSchools[i4 + 3] = spec.species;
+
+                fishOffsets[i4] = latX;
+                fishOffsets[i4 + 1] = latY;
+                fishOffsets[i4 + 2] = swimPhase0;
+                fishOffsets[i4 + 3] = rSeed;
+
+                ptr += 1;
+            }
         }
     }
 
-    const geom = new THREE.InstancedBufferGeometry();
-    geom.setAttribute('position', new THREE.BufferAttribute(templatePos, 3));
-    geom.setAttribute('aFishUv', new THREE.BufferAttribute(templateUv, 2));
-    geom.setIndex(new THREE.BufferAttribute(indices, 1));
-    geom.setAttribute('aInstSchool', new THREE.InstancedBufferAttribute(instSchool, 4));
-    geom.setAttribute('aInstOffset', new THREE.InstancedBufferAttribute(instOffset, 4));
-    geom.instanceCount = ptr;
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geom.setAttribute('aPartMeta', new THREE.BufferAttribute(partMetas, 4));
+    geom.setAttribute('aFishSchool', new THREE.BufferAttribute(fishSchools, 4));
+    geom.setAttribute('aFishOffset', new THREE.BufferAttribute(fishOffsets, 4));
     return geom;
 };
 
@@ -588,6 +646,7 @@ const makeSchoolOrbitUniforms = () => {
     const orbitA: THREE.Vector4[] = [];
     const orbitB: THREE.Vector4[] = [];
     const orbitC: THREE.Vector4[] = [];
+    const life: THREE.Vector2[] = [];
 
     for (let i = 0; i < SCHOOL_SPECS.length; i += 1) {
         const s = SCHOOL_SPECS[i]!;
@@ -596,9 +655,10 @@ const makeSchoolOrbitUniforms = () => {
         orbitA.push(new THREE.Vector4(s.radX, s.radZ, s.elevY0, omega));
         orbitB.push(new THREE.Vector4(s.phase0, s.delaySpan, s.yAmp, s.harmRatio));
         orbitC.push(new THREE.Vector4(s.tiltYaw, s.bandSel, s.gain, s.breathAmp));
+        life.push(new THREE.Vector2(s.lifePeriod, s.initPhase * s.lifePeriod));
     }
 
-    return { orbitA, orbitB, orbitC };
+    return { orbitA, orbitB, orbitC, life };
 };
 
 // ============================================================================
@@ -610,7 +670,8 @@ const BioFishSchoolsStage: React.FC<SpatialLazyEnvLayerProps & { onIdle: () => v
     envRef,
     onIdle,
 }) => {
-    const meshRef = useRef<THREE.Mesh>(null);
+    const coreRef = useRef<THREE.Points>(null);
+    const glowRef = useRef<THREE.Points>(null);
     const idleFiredRef = useRef(false);
 
     // Monotonic CPU clocks (zero beat phase-jumps)
@@ -649,41 +710,71 @@ const BioFishSchoolsStage: React.FC<SpatialLazyEnvLayerProps & { onIdle: () => v
         [],
     );
 
-    const uniforms = useMemo(
-        () => ({
-            uTime: { value: 0 },
-            uSwimClock: { value: 0 },
-            uTailClock: { value: 0 },
-            uWeight: { value: 0 },
-            uCalmScale: { value: 1 },
-            uAnchor: { value: new THREE.Vector3(0, 1.55, 0) },
-            uThemePrimary: { value: new THREE.Color('#2d7c98') },
-            uThemeAccent: { value: new THREE.Color('#2ea6a0') },
-            uThemeSecondary: { value: new THREE.Color('#5a589c') },
-            uSchoolOrbitA: { value: orbitArrays.orbitA },
-            uSchoolOrbitB: { value: orbitArrays.orbitB },
-            uSchoolOrbitC: { value: orbitArrays.orbitC },
-            uColossusRepel: { value: colossusRepelUniform },
-            uPartRippleSrc: { value: rippleSrcUniform },
-            uPartRippleShape: { value: rippleShapeUniform },
-        }),
+    const makeUniforms = (isGlowPass: boolean) => ({
+        uTime: { value: 0 },
+        uSwimClock: { value: 0 },
+        uTailClock: { value: 0 },
+        uWeight: { value: 0 },
+        uCalmScale: { value: 1 },
+        uGlowPass: { value: isGlowPass ? 1.0 : 0.0 },
+        uViewportHeight: { value: 1440 },
+        uAnchor: { value: new THREE.Vector3(0, 1.55, 0) },
+        uBioCyan: { value: new THREE.Color('#4ec8e6') },
+        uBioViolet: { value: new THREE.Color('#8b72de') },
+        uBioEmerald: { value: new THREE.Color('#38c4a6') },
+        uBioAmber: { value: new THREE.Color('#e0945e') },
+        uBioRose: { value: new THREE.Color('#d86888') },
+        uThemePrimary: { value: new THREE.Color('#4ec8e6') },
+        uThemeAccent: { value: new THREE.Color('#8b72de') },
+        uThemeSecondary: { value: new THREE.Color('#38c4a6') },
+        uSchoolOrbitA: { value: orbitArrays.orbitA },
+        uSchoolOrbitB: { value: orbitArrays.orbitB },
+        uSchoolOrbitC: { value: orbitArrays.orbitC },
+        uSchoolLife: { value: orbitArrays.life },
+        uColossusRepel: { value: colossusRepelUniform },
+        uPartRippleSrc: { value: rippleSrcUniform },
+        uPartRippleShape: { value: rippleShapeUniform },
+    });
+
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    const coreUniforms = useMemo(
+        () => makeUniforms(false),
+        [orbitArrays, colossusRepelUniform, rippleSrcUniform, rippleShapeUniform],
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    const glowUniforms = useMemo(
+        () => makeUniforms(true),
         [orbitArrays, colossusRepelUniform, rippleSrcUniform, rippleShapeUniform],
     );
 
-    const fishMat = useMemo(
+    const coreMat = useMemo(
         () =>
             new THREE.ShaderMaterial({
                 vertexShader: BIO_FISH_VERT,
                 fragmentShader: BIO_FISH_FRAG,
-                uniforms,
+                uniforms: coreUniforms,
                 transparent: true,
                 blending: THREE.NormalBlending,
                 depthWrite: false,
                 depthTest: true,
-                side: THREE.DoubleSide,
                 toneMapped: false,
             }),
-        [uniforms],
+        [coreUniforms],
+    );
+
+    const glowMat = useMemo(
+        () =>
+            new THREE.ShaderMaterial({
+                vertexShader: BIO_FISH_VERT,
+                fragmentShader: BIO_FISH_FRAG,
+                uniforms: glowUniforms,
+                transparent: true,
+                blending: THREE.AdditiveBlending,
+                depthWrite: false,
+                depthTest: true,
+                toneMapped: false,
+            }),
+        [glowUniforms],
     );
 
     useEffect(() => {
@@ -693,9 +784,10 @@ const BioFishSchoolsStage: React.FC<SpatialLazyEnvLayerProps & { onIdle: () => v
     useEffect(
         () => () => {
             fishGeom.dispose();
-            fishMat.dispose();
+            coreMat.dispose();
+            glowMat.dispose();
         },
-        [fishGeom, fishMat],
+        [fishGeom, coreMat, glowMat],
     );
 
     useFrame(() => {
@@ -714,8 +806,8 @@ const BioFishSchoolsStage: React.FC<SpatialLazyEnvLayerProps & { onIdle: () => v
         const clk = clockRef.current;
         const aud = env.audio;
 
-        const targetSwimRate = 1.0 + Math.min(0.45, aud.bassSustained * 0.28 + aud.midSustained * 0.20);
-        const targetTailRate = 1.0 + Math.min(0.55, aud.bassSustained * 0.30 + aud.trebleSustained * 0.28);
+        const targetSwimRate = 1.0 + Math.min(0.42, aud.bassSustained * 0.25 + aud.midSustained * 0.18);
+        const targetTailRate = 1.0 + Math.min(0.50, aud.bassSustained * 0.28 + aud.trebleSustained * 0.24);
         clk.swimRate = THREE.MathUtils.damp(clk.swimRate, targetSwimRate, 1.8, dt);
         clk.tailRate = THREE.MathUtils.damp(clk.tailRate, targetTailRate, 2.4, dt);
 
@@ -732,30 +824,43 @@ const BioFishSchoolsStage: React.FC<SpatialLazyEnvLayerProps & { onIdle: () => v
             rippleShapeUniform[i]!.copy(env.partRippleShape[i]!);
         }
 
-        uniforms.uTime.value = env.uTime;
-        uniforms.uSwimClock.value = clk.swimClock;
-        uniforms.uTailClock.value = clk.tailClock;
-        uniforms.uWeight.value = weight;
-        uniforms.uCalmScale.value = env.calmScale;
-        uniforms.uAnchor.value.copy(env.anchorPos);
-        uniforms.uThemePrimary.value.copy(env.colors.primary);
-        uniforms.uThemeAccent.value.copy(env.colors.accent);
-        uniforms.uThemeSecondary.value.copy(env.colors.secondary);
+        const syncPass = (u: typeof coreUniforms): void => {
+            u.uTime.value = env.uTime;
+            u.uSwimClock.value = clk.swimClock;
+            u.uTailClock.value = clk.tailClock;
+            u.uWeight.value = weight;
+            u.uCalmScale.value = env.calmScale;
+            u.uViewportHeight.value = env.viewportHeight;
+            u.uAnchor.value.copy(env.anchorPos);
+            u.uThemePrimary.value.copy(env.vibrantColors.primary);
+            u.uThemeAccent.value.copy(env.vibrantColors.accent);
+            u.uThemeSecondary.value.copy(env.vibrantColors.secondary);
+        };
+        syncPass(coreUniforms);
+        syncPass(glowUniforms);
 
-        if (meshRef.current) {
-            meshRef.current.visible = weight > 0.002;
-        }
+        const visible = weight > 0.002;
+        if (coreRef.current) coreRef.current.visible = visible;
+        if (glowRef.current) glowRef.current.visible = visible;
     });
 
     return (
-        <mesh
-            ref={meshRef}
-            name="spatial-bio-fish-schools"
-            geometry={fishGeom}
-            material={fishMat}
-            renderOrder={-85}
-            frustumCulled={false}
-        />
+        <group name="spatial-bio-fish-schools">
+            <points
+                ref={coreRef}
+                geometry={fishGeom}
+                material={coreMat}
+                renderOrder={-86}
+                frustumCulled={false}
+            />
+            <points
+                ref={glowRef}
+                geometry={fishGeom}
+                material={glowMat}
+                renderOrder={-85}
+                frustumCulled={false}
+            />
+        </group>
     );
 };
 

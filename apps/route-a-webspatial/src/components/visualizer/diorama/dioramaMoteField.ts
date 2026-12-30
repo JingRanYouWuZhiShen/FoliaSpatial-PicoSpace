@@ -7,6 +7,8 @@ import {
 } from '../../../types';
 import {
     composeLocal,
+    DIORAMA_FORWARD_STEP,
+    DIORAMA_RELAY_EXTENSION_R,
     DIORAMA_STEP_DISTANCE,
     hashSeed,
     seededUnit,
@@ -94,15 +96,14 @@ const radicalInverse = (index: number, base: number): number => {
 };
 
 /**
- * Straight procedural extension of a path frame, `steps` lines past its own position. The path's frames
- * only exist where lyrics do; this carries the same heading onward so a field (or a tunnel) can keep
- * going past the last line instead of ending on a cut.
+ * Procedural extension of a path frame, `steps` lines past its own position, preserving the corridor's
+ * forward + lateral relay slope so the tunnel and dust extend seamlessly past line 0 and line n-1.
  */
 export const extendDioramaFrame = (frame: DioramaFrame, steps: number): DioramaFrame => (steps === 0 ? frame : {
     position: {
-        x: frame.position.x + frame.forward.x * DIORAMA_STEP_DISTANCE * steps,
-        y: frame.position.y + frame.forward.y * DIORAMA_STEP_DISTANCE * steps,
-        z: frame.position.z + frame.forward.z * DIORAMA_STEP_DISTANCE * steps,
+        x: frame.position.x + (frame.forward.x * DIORAMA_FORWARD_STEP + frame.right.x * DIORAMA_RELAY_EXTENSION_R) * steps,
+        y: frame.position.y + (frame.forward.y * DIORAMA_FORWARD_STEP + frame.right.y * DIORAMA_RELAY_EXTENSION_R) * steps,
+        z: frame.position.z + (frame.forward.z * DIORAMA_FORWARD_STEP + frame.right.z * DIORAMA_RELAY_EXTENSION_R) * steps,
     },
     forward: frame.forward,
     right: frame.right,

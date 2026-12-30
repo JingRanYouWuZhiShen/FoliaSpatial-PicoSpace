@@ -83,7 +83,7 @@ export const appendSegment = (
     state: SequencerState,
     input: { seed: string | number; lines: Line[]; round: number; placementOrigin: DioramaVec }
 ): CorridorSegment => {
-    const raw = buildDioramaPath(input.lines.length, input.seed);
+    const raw = buildDioramaPath(input.lines.length, input.seed, input.lines);
     const frames = translateFrames(raw, input.placementOrigin);
     const span = Math.max(input.lines.length, 1);
     const segment: CorridorSegment = {
@@ -112,7 +112,7 @@ export const appendSegment = (
 export const updateActiveSegmentLines = (state: SequencerState, lines: Line[]): void => {
     const seg = state.segments[state.segments.length - 1];
     if (!seg) return;
-    const raw = buildDioramaPath(lines.length, seg.seed);
+    const raw = buildDioramaPath(lines.length, seg.seed, lines);
     const span = Math.max(lines.length, 1);
     state.nextGlobalStart += span - seg.span;
     seg.lines = lines;
