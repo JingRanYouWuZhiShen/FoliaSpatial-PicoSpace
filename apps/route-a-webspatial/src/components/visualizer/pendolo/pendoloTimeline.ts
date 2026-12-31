@@ -14,7 +14,12 @@ export const resolvePendoloFallbackAnchorIndex = (
         return currentLineIndex;
     }
 
-    if (!hasObservedLine) {
+    if (lines.length === 0) {
+        return -1;
+    }
+
+    const firstLine = lines[0];
+    if (firstLine && currentTime < firstLine.startTime) {
         return -1;
     }
 
@@ -24,7 +29,18 @@ export const resolvePendoloFallbackAnchorIndex = (
         return lines.length;
     }
 
-    return lastValidLineIndex + 0.5;
+    // Keep the escapement wheel locked on the completed integer tooth during inter-line
+    // breath gaps instead of stepping +0.5 and stalling midway between two lyric lines.
+    for (let index = lines.length - 1; index >= 0; index -= 1) {
+        const line = lines[index];
+        if (line && currentTime >= line.startTime) {
+            return index;
+        }
+    }
+
+    return hasObservedLine
+        ? Math.max(0, Math.min(lines.length - 1, lastValidLineIndex))
+        : -1;
 };
 
 const PENDOLO_VISIBLE_ARC_DEG = 110;

@@ -690,7 +690,7 @@ const VisualizerPendolo: React.FC<VisualizerSharedProps> = (props) => {
                             const showChorusMarker = manualScrollAnchorIndex !== null && item.line.isChorus;
                             const chorusPresentation = resolvePendoloChorusPresentation(
                                 item.line.isChorus,
-                                isFocal && item.index === currentLineIndex,
+                                isFocal && manualScrollAnchorIndex === null,
                                 motionProfile,
                             );
                             const maxTextWidth = availableTextWidth / item.scale;

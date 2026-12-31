@@ -93,7 +93,7 @@ flowchart LR
 
      # 2. 启动 PICO OS 6 模拟器并以原生 x86_64 ABI 安装拉起
      .\scripts\pico-debug.cmd emulator-start
-     F:\PicoSpacePro\DevTools\Android\Sdk\platform-tools\adb.exe install --abi x86_64 -r .\release\FoliaSpatial-PicoSpace-v0.9.0-release.apk
+     F:\PicoSpacePro\DevTools\Android\Sdk\platform-tools\adb.exe install --abi x86_64 -r .\release\FoliaSpatial-PicoSpace-v0.9.1-release.apk
      F:\PicoSpacePro\DevTools\Android\Sdk\platform-tools\adb.exe shell am start -n com.cybermusic.foliaspatial/.platform.LaunchActivity
      F:\PicoSpacePro\DevTools\Android\Sdk\platform-tools\adb.exe forward tcp:25173 tcp:15173
 

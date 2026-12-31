@@ -31,8 +31,8 @@
 ```
 
 构建产物输出路径：
-* **正式签名版（推荐安装）**：`release\FoliaSpatial-PicoSpace-v0.9.0-release.apk`
-* **调试版**：`release\FoliaSpatial-PicoSpace-v0.9.0-debug.apk`
+* **正式签名版（推荐安装）**：`release\FoliaSpatial-PicoSpace-v0.9.1-release.apk`
+* **调试版**：`release\FoliaSpatial-PicoSpace-v0.9.1-debug.apk`
 
 ---
 

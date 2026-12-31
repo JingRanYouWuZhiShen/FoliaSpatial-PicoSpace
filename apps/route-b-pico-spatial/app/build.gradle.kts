@@ -12,8 +12,8 @@ android {
         applicationId = "com.cybermusic.foliaspatial"
         minSdk = 35
         targetSdk = 35
-        versionCode = 900
-        versionName = "0.9.0-pico-webapp-node"
+        versionCode = 901
+        versionName = "0.9.1-pico-webapp-node"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Universal ABI: arm64-v8a for physical PICO Space Pro + x86_64 for PICO OS 6 PC Emulator

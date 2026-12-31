@@ -330,9 +330,14 @@ export const SpatialPendoloStage: React.FC<SpatialPendoloStageProps> = ({
     const baseAngleStepRad = totalArcRad / 8;
 
     const preparedWindow = useMemo(() => {
-        if (!showText) return [];
+        const emptyAngleMap = new Map<number, number>();
+        if (!showText) {
+            return { items: [], angleFromCenter: emptyAngleMap, centerRef: centerIndexInt };
+        }
         if (isInstrumental) {
-            if (!instrumentalTitleLine) return [];
+            if (!instrumentalTitleLine) {
+                return { items: [], angleFromCenter: emptyAngleMap, centerRef: 0 };
+            }
             const raster = cardCache.getOrCreate({
                 line: instrumentalTitleLine,
                 lineIndex: 0,
@@ -346,14 +351,19 @@ export const SpatialPendoloStage: React.FC<SpatialPendoloStageProps> = ({
                 align: cardAlign,
                 isChorus: false,
             });
-            return [{
-                slotIdx: SLOT_WINDOW_RADIUS,
-                lineIndex: 0,
-                line: instrumentalTitleLine,
-                raster,
-                restAngleOffsetRad: 0,
-                isActive: true,
-            }];
+            emptyAngleMap.set(0, 0);
+            return {
+                items: [{
+                    slotIdx: SLOT_WINDOW_RADIUS,
+                    lineIndex: 0,
+                    line: instrumentalTitleLine,
+                    raster,
+                    angleFromCenterRad: 0,
+                    isActive: true,
+                }],
+                angleFromCenter: emptyAngleMap,
+                centerRef: 0,
+            };
         }
 
         const windowEntries: Array<{
@@ -395,29 +405,36 @@ export const SpatialPendoloStage: React.FC<SpatialPendoloStageProps> = ({
 
         const angleFromCenter = new Map<number, number>();
         angleFromCenter.set(centerIndexInt, 0);
-        for (let idx = centerIndexInt + 1; idx <= centerIndexInt + SLOT_WINDOW_RADIUS; idx += 1) {
-            const prevH = heightByLine.get(idx - 1) ?? 0.08;
-            const currH = heightByLine.get(idx) ?? 0.08;
-            const minGapRad = (prevH + currH + 0.048) / (2 * lyricRingRadiusM);
-            const step = Math.max(baseAngleStepRad, minGapRad);
+        for (let idx = centerIndexInt + 1; idx <= centerIndexInt + SLOT_WINDOW_RADIUS + 1; idx += 1) {
+            const prevH = heightByLine.get(idx - 1);
+            const currH = heightByLine.get(idx);
+            const step = prevH !== undefined && currH !== undefined
+                ? Math.max(baseAngleStepRad, (prevH + currH + 0.048) / (2 * lyricRingRadiusM))
+                : baseAngleStepRad;
             angleFromCenter.set(idx, (angleFromCenter.get(idx - 1) ?? 0) + step);
         }
-        for (let idx = centerIndexInt - 1; idx >= centerIndexInt - SLOT_WINDOW_RADIUS; idx -= 1) {
-            const nextH = heightByLine.get(idx + 1) ?? 0.08;
-            const currH = heightByLine.get(idx) ?? 0.08;
-            const minGapRad = (nextH + currH + 0.048) / (2 * lyricRingRadiusM);
-            const step = Math.max(baseAngleStepRad, minGapRad);
+        for (let idx = centerIndexInt - 1; idx >= centerIndexInt - SLOT_WINDOW_RADIUS - 1; idx -= 1) {
+            const nextH = heightByLine.get(idx + 1);
+            const currH = heightByLine.get(idx);
+            const step = nextH !== undefined && currH !== undefined
+                ? Math.max(baseAngleStepRad, (nextH + currH + 0.048) / (2 * lyricRingRadiusM))
+                : baseAngleStepRad;
             angleFromCenter.set(idx, (angleFromCenter.get(idx + 1) ?? 0) - step);
         }
 
         const activeExact = Number.isInteger(targetLineIndex) ? targetLineIndex : -1;
-        const fractionalShift = (targetLineIndex - centerIndexInt) * baseAngleStepRad;
 
-        return windowEntries.map(entry => ({
-            ...entry,
-            restAngleOffsetRad: (angleFromCenter.get(entry.lineIndex) ?? 0) - fractionalShift,
-            isActive: entry.lineIndex === activeExact,
-        }));
+        return {
+            items: windowEntries.map(entry => ({
+                ...entry,
+                angleFromCenterRad:
+                    angleFromCenter.get(entry.lineIndex)
+                    ?? (entry.lineIndex - centerIndexInt) * baseAngleStepRad,
+                isActive: entry.lineIndex === activeExact,
+            })),
+            angleFromCenter,
+            centerRef: centerIndexInt,
+        };
     }, [
         showText,
         isInstrumental,
@@ -522,8 +539,8 @@ export const SpatialPendoloStage: React.FC<SpatialPendoloStageProps> = ({
     const accentColorObj = useMemo(() => new THREE.Color(accentColor), [accentColor]);
 
     const slotAssignmentByIdx = useMemo(() => {
-        const map = new Map<number, (typeof preparedWindow)[number]>();
-        for (const item of preparedWindow) {
+        const map = new Map<number, (typeof preparedWindow.items)[number]>();
+        for (const item of preparedWindow.items) {
             map.set(item.slotIdx, item);
         }
         return map;
@@ -536,10 +553,21 @@ export const SpatialPendoloStage: React.FC<SpatialPendoloStageProps> = ({
             breathClockRef.current += dt;
         }
 
+        // 90Hz 实时从播放时钟解析目标锚点行索引，消除跨帧 prop 滞后与句间半格停顿
+        const liveTargetLineIndex = isInstrumental
+            ? instrumentalStepRef.current
+            : resolvePendoloFallbackAnchorIndex(
+                lines,
+                currentLineIndex,
+                lastValidLineIndexRef.current,
+                hasObservedLineRef.current,
+                nowSec,
+            );
+
         // 1. 擒纵棘轮二阶欠阻尼弹簧物理步进（切句瞬间清脆跳齿并带微回弹落锁）
         const sp = springStateRef.current;
-        if (!sp.initialized || Math.abs(targetLineIndex - sp.pos) > 12) {
-            sp.pos = targetLineIndex;
+        if (!sp.initialized || Math.abs(liveTargetLineIndex - sp.pos) > 12) {
+            sp.pos = liveTargetLineIndex;
             sp.vel = 0;
             sp.initialized = true;
         } else {
@@ -550,14 +578,24 @@ export const SpatialPendoloStage: React.FC<SpatialPendoloStageProps> = ({
             // 二阶半隐式积分（两步子步确保高刚度在 60/72/90Hz 下绝对稳定）
             const subDt = dt * 0.5;
             for (let s = 0; s < 2; s += 1) {
-                const force = (targetLineIndex - sp.pos) * stiffness - sp.vel * damping;
+                const force = (liveTargetLineIndex - sp.pos) * stiffness - sp.vel * damping;
                 sp.vel += (force / mass) * subDt;
                 sp.pos += sp.vel * subDt;
             }
         }
 
         const escapementAngle = sp.pos * baseAngleStepRad;
-        const springLineLag = sp.pos - targetLineIndex;
+        // 沿自适应行高角度表分段线性插值弹簧中心角，切句重排窗口时零角度跳变
+        const evalWindowAngleAt = (linePos: number): number => {
+            if (isInstrumental) return 0;
+            const { angleFromCenter, centerRef } = preparedWindow;
+            const i0 = Math.floor(linePos);
+            const frac = linePos - i0;
+            const a0 = angleFromCenter.get(i0) ?? (i0 - centerRef) * baseAngleStepRad;
+            const a1 = angleFromCenter.get(i0 + 1) ?? (i0 + 1 - centerRef) * baseAngleStepRad;
+            return a0 + (a1 - a0) * frac;
+        };
+        const springCenterAngleRad = evalWindowAngleAt(sp.pos);
 
         // 2. 摆轮游丝低音调制与秒针齿轮 1Hz 机械跳秒仿真
         const rawBass = audioBands?.bass ? audioBands.bass.get() : 0.16;
@@ -878,8 +916,8 @@ export const SpatialPendoloStage: React.FC<SpatialPendoloStageProps> = ({
                 continue;
             }
 
-            // 弹簧过渡角：当前槽位角 = 静止角 - 弹簧滞后角
-            const theta = item.restAngleOffsetRad - springLineLag * baseAngleStepRad;
+            // 弹簧过渡角：直接按分段线性自适应角度差求得，重排窗口前后 100% 连续无顿挫
+            const theta = isInstrumental ? item.angleFromCenterRad : (item.angleFromCenterRad - springCenterAngleRad);
             const absTheta = Math.abs(theta);
             if (absTheta >= VISIBLE_ARC_LIMIT_RAD) {
                 grp.visible = false;
@@ -897,7 +935,10 @@ export const SpatialPendoloStage: React.FC<SpatialPendoloStageProps> = ({
             }
 
             grp.visible = true;
-            const { raster, isActive, line } = item;
+            const { raster, line } = item;
+            const isActive = isInstrumental
+                ? item.isActive
+                : (Number.isInteger(liveTargetLineIndex) && item.lineIndex === liveTargetLineIndex);
             const cardScale = isActive
                 ? tuning.activeScale
                 : Math.max(0.72, 1 - distLines * 0.075);
@@ -905,7 +946,7 @@ export const SpatialPendoloStage: React.FC<SpatialPendoloStageProps> = ({
 
             const chorusPres = resolvePendoloChorusPresentation(
                 line.isChorus,
-                isActive && item.lineIndex === currentLineIndex && !isInstrumental,
+                isActive && !isInstrumental,
                 motionProfile,
             );
             if (chorusPres.isActive) {

@@ -9,23 +9,33 @@ import {
 
 // src/spatial/SpatialSilkStrings.tsx
 // "流光丝弦" (silk-strings) 360° WebXR background for PICO Space Pro (dual-4K Micro-OLED #000000).
-// Strictly 2 Draw Calls:
-//   Layer A (renderOrder -92): Long-Arc Multi-Strand Silk Bundles (THREE.Mesh, 10 bundles x 6 strands = 60 strands,
-//                              84 segments/strand -> 10,200 vertices in 1 merged billboarded quad-ribbon BufferGeometry)
-//   Layer B (renderOrder -91): Gossamer Harmonic Stardust (THREE.Points, 520 rosin stardust motes)
+// Redesigned as multi-layered 3D Gossamer Silk Wave Ribbons (飘逸丝绸波浪带):
+// Strictly 3 Draw Calls, zero per-frame JS heap allocations, 100% GPU analytical 3D ribbon manifold:
+//   Layer A (renderOrder -93): Translucent Silk Chiffon Veil (THREE.Mesh, 7 undulating S-curve silk membranes)
+//   Layer B (renderOrder -92): Woven Gossamer Silk Threads (THREE.Mesh, 7 ribbons x 24 parallel threads = 168 threads,
+//                              120 segments/thread -> 40,656 vertices in 1 merged billboarded BufferGeometry)
+//   Layer C (renderOrder -91): Wave-Riding Harmonic Silk Stardust (THREE.Points, 980 floating micro-sparks & bokeh motes)
 
-const SILK_SEED = 20260827;
-const BUNDLE_COUNT = 10;
-const STRANDS_PER_BUNDLE = 6;
-const SEGMENTS_PER_STRAND = 84;
-const STATIONS_PER_STRAND = SEGMENTS_PER_STRAND + 1; // 85
-const PLUCK_SLOT_COUNT = 6;
-const STARDUST_COUNT = 520; // 52 motes per bundle mid-span
+const SILK_SEED = 20261231;
+const RIBBON_COUNT = 7;
+const THREADS_PER_RIBBON = 24;
+const THREAD_SEGMENTS = 120;
+const THREAD_STATIONS = THREAD_SEGMENTS + 1; // 121
+
+const VEIL_U_SEGMENTS = 104;
+const VEIL_V_SEGMENTS = 10;
+const VEIL_U_STATIONS = VEIL_U_SEGMENTS + 1; // 105
+const VEIL_V_STATIONS = VEIL_V_SEGMENTS + 1; // 11
+
+const PLUCK_SLOT_COUNT = 8;
+const STARDUST_COUNT = 980; // 140 motes per silk wave ribbon
 
 const CORE_COLOR_CAP = MICRO_OLED_COMFORT_LIMITS.coreColorCap; // 0.65
+const VEIL_COLOR_CAP = MICRO_OLED_COMFORT_LIMITS.veilColorCap; // 0.48
 const THEME_MIX_MAX = MICRO_OLED_COMFORT_LIMITS.themeMixWeight; // 0.26
-const SILK_ALPHA_CAP = 0.45;
-const STARDUST_ALPHA_CAP = 0.34;
+const THREAD_ALPHA_CAP = 0.62;
+const VEIL_ALPHA_CAP = 0.082;
+const STARDUST_ALPHA_CAP = 0.46;
 
 // Deterministic Mulberry32 PRNG
 const makeRng = (seed: number) => {
@@ -40,269 +50,701 @@ const makeRng = (seed: number) => {
 
 const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
 
-interface SilkBundleSpec {
+interface SilkRibbonSpec {
+    /** 4-point 3D Cubic Bezier spine forming an organic spatial S-wave ribbon */
     p0: readonly [number, number, number];
     p1: readonly [number, number, number];
-    /** 3D catenary / bow-arch sag vector peaking at u = 0.5 */
-    arch: readonly [number, number, number];
-    /** Base ribbon half-width in meters (inner core is ~25% of this, outer gossamer halo fills [-1, 1]) */
-    halfWidth: number;
-    /** Base palette index [0..3] */
+    p2: readonly [number, number, number];
+    p3: readonly [number, number, number];
+    /** Half-width of the woven 24-thread silk wave sheet in meters */
+    sheetHalfWidth: number;
+    /** Individual thread half-width in meters */
+    threadHalfWidth: number;
+    /** Base palette hue coordinate [0..4) */
     hueBase: number;
 }
 
-// 10 graceful spatial filament bundles spanning 25m..45m (within 24m..48m) at distances 12.6m..31.0m (within 9m..34m),
-// framing left/right wings, upper canopy, lower cradles, aft bridge, and deep oblique vistas while clearing the -Z lyric corridor.
-const BUNDLE_SPECS: readonly SilkBundleSpec[] = [
-    // 0: Port Wing Sweeping Arch (~35.1m)
-    { p0: [-11.5, -2.6, -18.5], p1: [-13.2, 4.4, 15.0], arch: [-2.6, -2.4, 0.0], halfWidth: 0.092, hueBase: 0.1 },
-    // 1: Starboard Wing Sweeping Arch (~35.1m)
-    { p0: [11.8, 3.6, -18.2], p1: [13.0, -3.0, 15.5], arch: [2.6, -2.2, 0.0], halfWidth: 0.092, hueBase: 1.1 },
-    // 2: Upper Forward Canopy Bow (~40.1m)
-    { p0: [-19.5, 9.6, -16.2], p1: [19.2, 11.0, -12.8], arch: [0.0, 3.4, -3.2], halfWidth: 0.102, hueBase: 2.0 },
-    // 3: Port Deep Oblique Vista (~39.2m)
-    { p0: [-8.4, 6.4, -23.5], p1: [-22.0, -4.8, 10.2], arch: [-3.4, -1.8, -2.2], halfWidth: 0.098, hueBase: 2.8 },
-    // 4: Starboard Deep Oblique Vista (~39.3m)
-    { p0: [8.6, -4.6, -23.2], p1: [22.4, 6.6, 10.6], arch: [3.4, -1.6, -2.2], halfWidth: 0.098, hueBase: 1.6 },
-    // 5: Zenith Celestial Harp Span (~44.8m)
-    { p0: [-14.2, 14.8, -15.8], p1: [13.6, 14.0, 18.2], arch: [1.4, 2.6, 0.0], halfWidth: 0.106, hueBase: 0.6 },
-    // 6: Port Near-Mid Lower Silk Cradle (~25.1m)
-    { p0: [-8.6, -4.6, -12.4], p1: [-13.2, -3.0, 11.6], arch: [-1.8, -1.5, 0.0], halfWidth: 0.078, hueBase: 3.3 },
-    // 7: Starboard Near-Mid Lower Silk Cradle (~25.1m)
-    { p0: [8.8, -4.4, -12.2], p1: [13.5, -2.8, 11.8], arch: [1.8, -1.5, 0.0], halfWidth: 0.078, hueBase: 2.3 },
-    // 8: Aft Sanctuary Horizon Bridge (~40.9m)
-    { p0: [-20.0, 2.4, 16.2], p1: [19.8, 4.4, 18.0], arch: [0.0, -2.8, 3.2], halfWidth: 0.100, hueBase: 0.9 },
-    // 9: Deep Forward-High Horizon Bow (~42.3m)
-    { p0: [-20.5, 7.4, -22.0], p1: [20.5, 8.5, -21.2], arch: [0.0, 3.2, -3.6], halfWidth: 0.108, hueBase: 1.85 },
+// 7 embracing 360° 3D S-curve silk wave ribbons spanning mid-far forward vista, wings, canopy, and aft sanctuary.
+// Forward ribbons sit comfortably at z = -12m..-26m behind the 3D lyrics stage (z = -2.5m..-6m), while the central
+// lyric reading sightline cone automatically softens background brightness to preserve crisp lyric legibility.
+const RIBBON_SPECS: readonly SilkRibbonSpec[] = [
+    // 0: Mid-Far Front-Upper Flowing S-Ribbon (sweeps gracefully from left-mid up across upper-front to right-far)
+    {
+        p0: [-19.5, -1.6, -11.2],
+        p1: [-7.2, 6.6, -16.8],
+        p2: [6.4, 1.5, -19.4],
+        p3: [20.2, 7.4, -13.2],
+        sheetHalfWidth: 2.25,
+        threadHalfWidth: 0.044,
+        hueBase: 0.08,
+    },
+    // 1: Mid-Far Front-Lower Counter-Swooping S-Ribbon (interlocks with Ribbon 0 across lower-mid front horizon)
+    {
+        p0: [19.2, 3.4, -11.0],
+        p1: [6.8, -5.0, -15.8],
+        p2: [-6.6, -1.5, -18.4],
+        p3: [-19.8, -5.2, -12.4],
+        sheetHalfWidth: 2.12,
+        threadHalfWidth: 0.042,
+        hueBase: 1.12,
+    },
+    // 2: Deep Panoramic Horizon Serpentine Wave (wide undulating backdrop across z = -17m..-26m)
+    {
+        p0: [-25.5, 2.8, -16.5],
+        p1: [-8.8, -3.2, -25.4],
+        p2: [9.2, 4.4, -25.8],
+        p3: [25.5, -1.6, -17.0],
+        sheetHalfWidth: 2.75,
+        threadHalfWidth: 0.048,
+        hueBase: 2.08,
+    },
+    // 3: Port Wing Embracing Silk Stream (left 360° wing flowing from aft-left into front-left vista)
+    {
+        p0: [-13.4, -3.4, 16.5],
+        p1: [-17.8, 4.8, 5.2],
+        p2: [-15.8, -3.6, -5.6],
+        p3: [-11.2, 4.0, -15.6],
+        sheetHalfWidth: 2.18,
+        threadHalfWidth: 0.043,
+        hueBase: 2.95,
+    },
+    // 4: Starboard Wing Embracing Silk Stream (right 360° wing flowing from front-right into aft-right vista)
+    {
+        p0: [11.4, -3.0, -15.4],
+        p1: [16.2, 4.6, -5.2],
+        p2: [17.8, -3.5, 5.4],
+        p3: [13.4, 3.8, 16.5],
+        sheetHalfWidth: 2.18,
+        threadHalfWidth: 0.043,
+        hueBase: 0.64,
+    },
+    // 5: Zenith Celestial Silk Canopy (high overhead S-veil arching across the upper dome)
+    {
+        p0: [-18.2, 8.2, -14.2],
+        p1: [-5.8, 14.0, -3.6],
+        p2: [6.4, 9.4, 5.6],
+        p3: [18.4, 13.2, 14.8],
+        sheetHalfWidth: 2.55,
+        threadHalfWidth: 0.047,
+        hueBase: 1.66,
+    },
+    // 6: Aft Sanctuary Horizon Silk Wave (rear +Z sweeping S-ribbon completing 360° surround)
+    {
+        p0: [22.4, -2.4, 14.4],
+        p1: [7.4, 5.4, 22.4],
+        p2: [-7.6, -3.4, 22.4],
+        p3: [-22.4, 3.8, 14.4],
+        sheetHalfWidth: 2.45,
+        threadHalfWidth: 0.046,
+        hueBase: 3.38,
+    },
 ];
 
-// Band-to-bundle routing pools so bass, mid, and treble plucks dance across fitting spatial elevations
-const BAND_BUNDLES: readonly (readonly number[])[] = [
-    [0, 1, 8, 5, 9], // 0 = bass / downbeat: sweeping wings, aft bridge & grand overhead spans
-    [0, 1, 2, 3, 4], // 1 = mid / melody: lateral wings, upper bow & oblique vistas
-    [6, 7, 2, 5, 3, 4], // 2 = treble: intimate near-mid cradles & high canopy strings
+// Band-to-ribbon routing pools so bass, mid, and treble pulses sweep fitting spatial silk waves
+const BAND_RIBBONS: readonly (readonly number[])[] = [
+    [0, 1, 2, 5, 6], // 0 = bass / downbeat: grand front S-waves, deep horizon, zenith canopy & aft wave
+    [0, 1, 3, 4, 2], // 1 = mid / melody: front S-waves & left/right embracing streams
+    [0, 1, 3, 4, 5], // 2 = treble: upper/lower front waves, lateral wings & high canopy
 ];
 
-const CATENARY_K = 1.15;
-const CATENARY_DENOM = Math.cosh(CATENARY_K) - 1.0;
-
-/** Normalized catenary arch profile: 0 at u=0 and u=1, peaking smoothly at 1.0 at u=0.5 */
-const evalCatenaryArch = (u: number): number =>
-    (Math.cosh(CATENARY_K) - Math.cosh((2.0 * u - 1.0) * CATENARY_K)) / CATENARY_DENOM;
-
-const evalBundlePoint = (spec: SilkBundleSpec, u: number, out: THREE.Vector3): THREE.Vector3 => {
-    const c = evalCatenaryArch(u);
+const evalCubicBezierPoint = (
+    spec: SilkRibbonSpec,
+    u: number,
+    out: THREE.Vector3,
+): THREE.Vector3 => {
+    const inv = 1.0 - u;
+    const inv2 = inv * inv;
+    const u2 = u * u;
+    const b0 = inv2 * inv;
+    const b1 = 3.0 * inv2 * u;
+    const b2 = 3.0 * inv * u2;
+    const b3 = u2 * u;
     return out.set(
-        lerp(spec.p0[0], spec.p1[0], u) + spec.arch[0] * c,
-        lerp(spec.p0[1], spec.p1[1], u) + spec.arch[1] * c,
-        lerp(spec.p0[2], spec.p1[2], u) + spec.arch[2] * c,
+        b0 * spec.p0[0] + b1 * spec.p1[0] + b2 * spec.p2[0] + b3 * spec.p3[0],
+        b0 * spec.p0[1] + b1 * spec.p1[1] + b2 * spec.p2[1] + b3 * spec.p3[1],
+        b0 * spec.p0[2] + b1 * spec.p1[2] + b2 * spec.p2[2] + b3 * spec.p3[2],
     );
 };
 
-interface BuiltSilkGeometries {
-    silkGeom: THREE.BufferGeometry;
-    stardustGeom: THREE.BufferGeometry;
+interface SampledSpineFrame {
+    pts: THREE.Vector3[];
+    tangents: THREE.Vector3[];
+    n1: THREE.Vector3[];
+    n2: THREE.Vector3[];
+    arcLen: number;
 }
 
-function buildSilkAndStardustGeometries(): BuiltSilkGeometries {
-    const rnd = makeRng(SILK_SEED);
+function sampleRibbonSpineFrame(spec: SilkRibbonSpec, stationCount: number): SampledSpineFrame {
+    const segCount = stationCount - 1;
+    const pts = Array.from({ length: stationCount }, () => new THREE.Vector3());
+    const tangents = Array.from({ length: stationCount }, () => new THREE.Vector3());
+    const n1 = Array.from({ length: stationCount }, () => new THREE.Vector3());
+    const n2 = Array.from({ length: stationCount }, () => new THREE.Vector3());
 
-    const totalStrands = BUNDLE_COUNT * STRANDS_PER_BUNDLE; // 60
-    const vertsPerStrand = STATIONS_PER_STRAND * 2; // 170
-    const totalVerts = totalStrands * vertsPerStrand; // 10,200
-    const trisPerStrand = SEGMENTS_PER_STRAND * 2; // 168
-    const totalIndices = totalStrands * trisPerStrand * 3; // 30,240
-
-    const positions = new Float32Array(totalVerts * 3);
-    const tangents = new Float32Array(totalVerts * 3);
-    const normals1 = new Float32Array(totalVerts * 3);
-    const normals2 = new Float32Array(totalVerts * 3);
-    const silkCoords = new Float32Array(totalVerts * 4); // (u, side, bundleIdx, strandIdx)
-    const silkMeta = new Float32Array(totalVerts * 4);   // (arcLen, halfWidth, bundlePhase, strandPhase)
-    const indices = new Uint16Array(totalIndices);
-
-    const stationPts = Array.from({ length: STATIONS_PER_STRAND }, () => new THREE.Vector3());
-    const stationT = Array.from({ length: STATIONS_PER_STRAND }, () => new THREE.Vector3());
-    const stationN1 = Array.from({ length: STATIONS_PER_STRAND }, () => new THREE.Vector3());
-    const stationN2 = Array.from({ length: STATIONS_PER_STRAND }, () => new THREE.Vector3());
-
-    const tmpA = new THREE.Vector3();
-    const tmpB = new THREE.Vector3();
     const upHint = new THREE.Vector3(0, 1, 0);
     const altHint = new THREE.Vector3(1, 0, 0);
 
-    // Stardust buffers
-    const dustPositions = new Float32Array(STARDUST_COUNT * 3);
-    const dustMeta = new Float32Array(STARDUST_COUNT * 4); // (bundleIdx, uAlong, worldSize, phase)
-    const motesPerBundle = Math.floor(STARDUST_COUNT / BUNDLE_COUNT); // 52
+    let arcLen = 0;
+    for (let i = 0; i < stationCount; i += 1) {
+        const u = i / segCount;
+        evalCubicBezierPoint(spec, u, pts[i]!);
+        if (i > 0) {
+            arcLen += pts[i]!.distanceTo(pts[i - 1]!);
+        }
+    }
 
-    let vCursor = 0;
-    let iCursor = 0;
-    let dustCursor = 0;
+    for (let i = 0; i < stationCount; i += 1) {
+        const prev = pts[Math.max(0, i - 1)]!;
+        const next = pts[Math.min(segCount, i + 1)]!;
+        const T = tangents[i]!;
+        T.subVectors(next, prev).normalize();
 
-    for (let bIdx = 0; bIdx < BUNDLE_COUNT; bIdx += 1) {
-        const spec = BUNDLE_SPECS[bIdx]!;
-        const bundlePhase = rnd() * Math.PI * 2.0;
+        const N1 = n1[i]!;
+        const N2 = n2[i]!;
+        if (i === 0) {
+            const ref = Math.abs(T.dot(upHint)) < 0.92 ? upHint : altHint;
+            N1.crossVectors(ref, T).normalize();
+            N2.crossVectors(T, N1).normalize();
+        } else {
+            N1.copy(n1[i - 1]!);
+            N1.addScaledVector(T, -N1.dot(T));
+            if (N1.lengthSq() < 1e-6) {
+                N1.crossVectors(upHint, T);
+            }
+            N1.normalize();
+            N2.crossVectors(T, N1).normalize();
+        }
+    }
 
-        // 1. Sample 3D catenary centerline stations and compute total arc length
-        let arcLen = 0;
-        for (let s = 0; s < STATIONS_PER_STRAND; s += 1) {
-            const u = s / SEGMENTS_PER_STRAND;
-            evalBundlePoint(spec, u, stationPts[s]!);
-            if (s > 0) {
-                arcLen += stationPts[s]!.distanceTo(stationPts[s - 1]!);
+    return { pts, tangents, n1, n2, arcLen };
+}
+
+interface BuiltSilkWaveGeometries {
+    veilGeom: THREE.BufferGeometry;
+    threadGeom: THREE.BufferGeometry;
+    stardustGeom: THREE.BufferGeometry;
+}
+
+function buildSilkWaveGeometries(): BuiltSilkWaveGeometries {
+    const rnd = makeRng(SILK_SEED);
+
+    // --- 1. Thread Buffer Allocations (7 ribbons x 24 threads x 121 stations x 2 sides = 40,656 verts) ---
+    const totalThreads = RIBBON_COUNT * THREADS_PER_RIBBON; // 168
+    const vertsPerThread = THREAD_STATIONS * 2; // 242
+    const totalThreadVerts = totalThreads * vertsPerThread; // 40,656
+    const totalThreadIndices = totalThreads * THREAD_SEGMENTS * 6; // 120,960
+
+    const tPositions = new Float32Array(totalThreadVerts * 3);
+    const tTangents = new Float32Array(totalThreadVerts * 3);
+    const tNormals1 = new Float32Array(totalThreadVerts * 3);
+    const tNormals2 = new Float32Array(totalThreadVerts * 3);
+    const tCoords = new Float32Array(totalThreadVerts * 4); // (u, lateralS, quadSide, ribbonIdx)
+    const tMeta = new Float32Array(totalThreadVerts * 4);   // (sheetHalfWidth, threadHalfWidth, ribbonPhase, threadSeed)
+    const tIndices = new Uint32Array(totalThreadIndices);
+
+    // --- 2. Chiffon Veil Buffer Allocations (7 ribbons x 105 x 11 = 8,085 verts) ---
+    const vertsPerVeil = VEIL_U_STATIONS * VEIL_V_STATIONS; // 1,155
+    const totalVeilVerts = RIBBON_COUNT * vertsPerVeil; // 8,085
+    const totalVeilIndices = RIBBON_COUNT * VEIL_U_SEGMENTS * VEIL_V_SEGMENTS * 6; // 43,680
+
+    const vPositions = new Float32Array(totalVeilVerts * 3);
+    const vTangents = new Float32Array(totalVeilVerts * 3);
+    const vNormals1 = new Float32Array(totalVeilVerts * 3);
+    const vNormals2 = new Float32Array(totalVeilVerts * 3);
+    const vCoords = new Float32Array(totalVeilVerts * 4); // (u, lateralS, hueBase, ribbonIdx)
+    const vMeta = new Float32Array(totalVeilVerts * 4);   // (sheetHalfWidth, arcLen, ribbonPhase, 0)
+    const vIndices = new Uint16Array(totalVeilIndices);
+
+    // --- 3. Wave-Riding Stardust Allocations (980 motes) ---
+    const dPositions = new Float32Array(STARDUST_COUNT * 3);
+    const dNormals1 = new Float32Array(STARDUST_COUNT * 3);
+    const dNormals2 = new Float32Array(STARDUST_COUNT * 3);
+    const dCoords = new Float32Array(STARDUST_COUNT * 4); // (uAlong, lateralS, normalLift, ribbonIdx)
+    const dMeta = new Float32Array(STARDUST_COUNT * 4);   // (sheetHalfWidth, worldSize, ribbonPhase, moteSeed)
+
+    const motesPerRibbon = Math.floor(STARDUST_COUNT / RIBBON_COUNT); // 140
+
+    let tvCursor = 0;
+    let tiCursor = 0;
+    let vvCursor = 0;
+    let viCursor = 0;
+    let dCursor = 0;
+
+    for (let rIdx = 0; rIdx < RIBBON_COUNT; rIdx += 1) {
+        const spec = RIBBON_SPECS[rIdx]!;
+        const ribbonPhase = (rIdx * 1.47 + rnd() * 0.65) % (Math.PI * 2.0);
+
+        const threadFrame = sampleRibbonSpineFrame(spec, THREAD_STATIONS);
+        const veilFrame = sampleRibbonSpineFrame(spec, VEIL_U_STATIONS);
+
+        // A. Emit continuous translucent silk chiffon veil grid
+        const veilBaseVert = vvCursor;
+        for (let iu = 0; iu < VEIL_U_STATIONS; iu += 1) {
+            const u = iu / VEIL_U_SEGMENTS;
+            const pt = veilFrame.pts[iu]!;
+            const T = veilFrame.tangents[iu]!;
+            const N1 = veilFrame.n1[iu]!;
+            const N2 = veilFrame.n2[iu]!;
+
+            for (let iv = 0; iv < VEIL_V_STATIONS; iv += 1) {
+                const lateralS = (iv / VEIL_V_SEGMENTS) * 2.0 - 1.0;
+
+                const c3 = vvCursor * 3;
+                vPositions[c3] = pt.x;
+                vPositions[c3 + 1] = pt.y;
+                vPositions[c3 + 2] = pt.z;
+
+                vTangents[c3] = T.x;
+                vTangents[c3 + 1] = T.y;
+                vTangents[c3 + 2] = T.z;
+
+                vNormals1[c3] = N1.x;
+                vNormals1[c3 + 1] = N1.y;
+                vNormals1[c3 + 2] = N1.z;
+
+                vNormals2[c3] = N2.x;
+                vNormals2[c3 + 1] = N2.y;
+                vNormals2[c3 + 2] = N2.z;
+
+                const c4 = vvCursor * 4;
+                vCoords[c4] = u;
+                vCoords[c4 + 1] = lateralS;
+                vCoords[c4 + 2] = spec.hueBase;
+                vCoords[c4 + 3] = rIdx;
+
+                vMeta[c4] = spec.sheetHalfWidth;
+                vMeta[c4 + 1] = veilFrame.arcLen;
+                vMeta[c4 + 2] = ribbonPhase;
+                vMeta[c4 + 3] = 0;
+
+                vvCursor += 1;
             }
         }
 
-        // 2. Build smooth parallel-transport orthonormal frame (T, N1, N2) along the bundle curve
-        for (let s = 0; s < STATIONS_PER_STRAND; s += 1) {
-            const prev = stationPts[Math.max(0, s - 1)]!;
-            const next = stationPts[Math.min(SEGMENTS_PER_STRAND, s + 1)]!;
-            const T = stationT[s]!;
-            T.subVectors(next, prev).normalize();
+        for (let iu = 0; iu < VEIL_U_SEGMENTS; iu += 1) {
+            for (let iv = 0; iv < VEIL_V_SEGMENTS; iv += 1) {
+                const a = veilBaseVert + iu * VEIL_V_STATIONS + iv;
+                const b = a + 1;
+                const c = a + VEIL_V_STATIONS;
+                const d = c + 1;
 
-            const N1 = stationN1[s]!;
-            const N2 = stationN2[s]!;
-            if (s === 0) {
-                const ref = Math.abs(T.dot(upHint)) < 0.92 ? upHint : altHint;
-                N1.crossVectors(ref, T).normalize();
-                N2.crossVectors(T, N1).normalize();
-            } else {
-                // Parallel transport previous N1 onto plane perpendicular to current T
-                N1.copy(stationN1[s - 1]!);
-                N1.addScaledVector(T, -N1.dot(T));
-                if (N1.lengthSq() < 1e-6) {
-                    N1.crossVectors(upHint, T);
-                }
-                N1.normalize();
-                N2.crossVectors(T, N1).normalize();
+                vIndices[viCursor] = a;
+                vIndices[viCursor + 1] = c;
+                vIndices[viCursor + 2] = b;
+                vIndices[viCursor + 3] = b;
+                vIndices[viCursor + 4] = c;
+                vIndices[viCursor + 5] = d;
+                viCursor += 6;
             }
         }
 
-        // 3. Emit 6 sub-strands for this bundle
-        for (let stIdx = 0; stIdx < STRANDS_PER_BUNDLE; stIdx += 1) {
-            const strandBaseVert = vCursor;
-            const strandPhase = (stIdx / STRANDS_PER_BUNDLE) * Math.PI * 2.0 + (rnd() - 0.5) * 0.42;
-            const subHalfWidth = spec.halfWidth * lerp(0.76, 1.16, rnd());
+        // B. Emit 24 parallel woven gossamer silk threads across the ribbon sheet [-1..+1]
+        for (let thIdx = 0; thIdx < THREADS_PER_RIBBON; thIdx += 1) {
+            const threadBaseVert = tvCursor;
+            const baseS = (thIdx / (THREADS_PER_RIBBON - 1)) * 2.0 - 1.0;
+            // Subtle organic silk-loom spacing nuance while preserving clean parallel comb order
+            const jitterS =
+                thIdx === 0 || thIdx === THREADS_PER_RIBBON - 1
+                    ? 0.0
+                    : (rnd() - 0.5) * (0.55 / THREADS_PER_RIBBON);
+            const lateralS = THREE.MathUtils.clamp(baseS + jitterS, -1.0, 1.0);
 
-            for (let s = 0; s < STATIONS_PER_STRAND; s += 1) {
-                const u = s / SEGMENTS_PER_STRAND;
-                const pt = stationPts[s]!;
-                const T = stationT[s]!;
-                const N1 = stationN1[s]!;
-                const N2 = stationN2[s]!;
+            // Outer border hems & every 4th primary warp filament are slightly more prominent
+            const isEdgeHem = thIdx === 0 || thIdx === THREADS_PER_RIBBON - 1;
+            const isPrimaryWarp = thIdx % 4 === 0;
+            const widthScale = isEdgeHem
+                ? 1.28
+                : isPrimaryWarp
+                    ? lerp(1.06, 1.18, rnd())
+                    : lerp(0.72, 0.94, rnd());
+            const subThreadHalfW = spec.threadHalfWidth * widthScale;
+            const threadSeed = rnd();
+
+            for (let s = 0; s < THREAD_STATIONS; s += 1) {
+                const u = s / THREAD_SEGMENTS;
+                const pt = threadFrame.pts[s]!;
+                const T = threadFrame.tangents[s]!;
+                const N1 = threadFrame.n1[s]!;
+                const N2 = threadFrame.n2[s]!;
 
                 for (let sideIdx = 0; sideIdx < 2; sideIdx += 1) {
                     const side = sideIdx === 0 ? -1.0 : 1.0;
 
-                    const v3 = vCursor * 3;
-                    positions[v3] = pt.x;
-                    positions[v3 + 1] = pt.y;
-                    positions[v3 + 2] = pt.z;
+                    const c3 = tvCursor * 3;
+                    tPositions[c3] = pt.x;
+                    tPositions[c3 + 1] = pt.y;
+                    tPositions[c3 + 2] = pt.z;
 
-                    tangents[v3] = T.x;
-                    tangents[v3 + 1] = T.y;
-                    tangents[v3 + 2] = T.z;
+                    tTangents[c3] = T.x;
+                    tTangents[c3 + 1] = T.y;
+                    tTangents[c3 + 2] = T.z;
 
-                    normals1[v3] = N1.x;
-                    normals1[v3 + 1] = N1.y;
-                    normals1[v3 + 2] = N1.z;
+                    tNormals1[c3] = N1.x;
+                    tNormals1[c3 + 1] = N1.y;
+                    tNormals1[c3 + 2] = N1.z;
 
-                    normals2[v3] = N2.x;
-                    normals2[v3 + 1] = N2.y;
-                    normals2[v3 + 2] = N2.z;
+                    tNormals2[c3] = N2.x;
+                    tNormals2[c3 + 1] = N2.y;
+                    tNormals2[c3 + 2] = N2.z;
 
-                    const v4 = vCursor * 4;
-                    silkCoords[v4] = u;
-                    silkCoords[v4 + 1] = side;
-                    silkCoords[v4 + 2] = bIdx;
-                    silkCoords[v4 + 3] = stIdx;
+                    const c4 = tvCursor * 4;
+                    tCoords[c4] = u;
+                    tCoords[c4 + 1] = lateralS;
+                    tCoords[c4 + 2] = side;
+                    tCoords[c4 + 3] = rIdx;
 
-                    silkMeta[v4] = arcLen;
-                    silkMeta[v4 + 1] = subHalfWidth;
-                    silkMeta[v4 + 2] = bundlePhase;
-                    silkMeta[v4 + 3] = strandPhase;
+                    tMeta[c4] = spec.sheetHalfWidth;
+                    tMeta[c4 + 1] = subThreadHalfW;
+                    tMeta[c4 + 2] = ribbonPhase;
+                    tMeta[c4 + 3] = threadSeed;
 
-                    vCursor += 1;
+                    tvCursor += 1;
                 }
             }
 
-            for (let s = 0; s < SEGMENTS_PER_STRAND; s += 1) {
-                const a = strandBaseVert + s * 2;
+            for (let s = 0; s < THREAD_SEGMENTS; s += 1) {
+                const a = threadBaseVert + s * 2;
                 const b = a + 1;
                 const c = a + 2;
                 const d = a + 3;
 
-                indices[iCursor] = a;
-                indices[iCursor + 1] = c;
-                indices[iCursor + 2] = b;
-                indices[iCursor + 3] = b;
-                indices[iCursor + 4] = c;
-                indices[iCursor + 5] = d;
-                iCursor += 6;
+                tIndices[tiCursor] = a;
+                tIndices[tiCursor + 1] = c;
+                tIndices[tiCursor + 2] = b;
+                tIndices[tiCursor + 3] = b;
+                tIndices[tiCursor + 4] = c;
+                tIndices[tiCursor + 5] = d;
+                tiCursor += 6;
             }
         }
 
-        // 4. Seed gossamer harmonic stardust motes floating around the mid-span of this bundle
-        const countForThisBundle =
-            bIdx === BUNDLE_COUNT - 1 ? STARDUST_COUNT - dustCursor : motesPerBundle;
-        for (let m = 0; m < countForThisBundle; m += 1) {
-            // Bell-shaped distribution centered around the bundle mid-span [0.14..0.86]
-            const bellU = (rnd() + rnd()) * 0.5; // [0..1] peaked at 0.5
-            const uAlong = lerp(0.14, 0.86, bellU);
-            const stFloat = uAlong * SEGMENTS_PER_STRAND;
-            const stFloor = Math.min(SEGMENTS_PER_STRAND, Math.floor(stFloat));
-            const N1 = stationN1[stFloor]!;
-            const N2 = stationN2[stFloor]!;
+        // C. Seed wave-riding harmonic floating stardust & fine micro-sparks around the silk wave crests
+        const moteCount =
+            rIdx === RIBBON_COUNT - 1 ? STARDUST_COUNT - dCursor : motesPerRibbon;
+        for (let m = 0; m < moteCount; m += 1) {
+            const bellU = (rnd() + rnd()) * 0.5;
+            const uAlong = lerp(0.08, 0.92, bellU);
+            const stIdx = Math.min(THREAD_SEGMENTS, Math.round(uAlong * THREAD_SEGMENTS));
+            const pt = threadFrame.pts[stIdx]!;
+            const N1 = threadFrame.n1[stIdx]!;
+            const N2 = threadFrame.n2[stIdx]!;
 
-            evalBundlePoint(spec, uAlong, tmpA);
+            const lateralS = (rnd() * 2.0 - 1.0) * 1.28;
+            const normalLift = (rnd() - 0.5) * 2.15;
 
-            const radial = lerp(0.32, 2.75, Math.pow(rnd(), 0.78));
-            const theta = rnd() * Math.PI * 2.0;
-            tmpB.copy(tmpA)
-                .addScaledVector(N1, Math.cos(theta) * radial)
-                .addScaledVector(N2, Math.sin(theta) * radial * 0.85);
+            const c3 = dCursor * 3;
+            dPositions[c3] = pt.x;
+            dPositions[c3 + 1] = pt.y;
+            dPositions[c3 + 2] = pt.z;
 
-            const d3 = dustCursor * 3;
-            dustPositions[d3] = tmpB.x;
-            dustPositions[d3 + 1] = tmpB.y;
-            dustPositions[d3 + 2] = tmpB.z;
+            dNormals1[c3] = N1.x;
+            dNormals1[c3 + 1] = N1.y;
+            dNormals1[c3 + 2] = N1.z;
 
-            const d4 = dustCursor * 4;
-            dustMeta[d4] = bIdx;
-            dustMeta[d4 + 1] = uAlong;
-            dustMeta[d4 + 2] = lerp(0.068, 0.215, Math.pow(rnd(), 1.35)); // fine soft-focus rosin mote worldSize
-            dustMeta[d4 + 3] = rnd();
+            dNormals2[c3] = N2.x;
+            dNormals2[c3 + 1] = N2.y;
+            dNormals2[c3 + 2] = N2.z;
 
-            dustCursor += 1;
+            // 70% crisp luminous silk micro-sparks, 30% velvety soft-focus bokeh orbs
+            const isBokeh = rnd() > 0.70;
+            const worldSize = isBokeh
+                ? lerp(0.125, 0.255, rnd())
+                : lerp(0.046, 0.105, Math.pow(rnd(), 1.2));
+
+            const c4 = dCursor * 4;
+            dCoords[c4] = uAlong;
+            dCoords[c4 + 1] = lateralS;
+            dCoords[c4 + 2] = normalLift;
+            dCoords[c4 + 3] = rIdx;
+
+            dMeta[c4] = spec.sheetHalfWidth;
+            dMeta[c4 + 1] = worldSize;
+            dMeta[c4 + 2] = ribbonPhase;
+            dMeta[c4 + 3] = rnd();
+
+            dCursor += 1;
         }
     }
 
-    const silkGeom = new THREE.BufferGeometry();
-    silkGeom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    silkGeom.setAttribute('aSilkTangent', new THREE.BufferAttribute(tangents, 3));
-    silkGeom.setAttribute('aSilkN1', new THREE.BufferAttribute(normals1, 3));
-    silkGeom.setAttribute('aSilkN2', new THREE.BufferAttribute(normals2, 3));
-    silkGeom.setAttribute('aSilkCoord', new THREE.BufferAttribute(silkCoords, 4));
-    silkGeom.setAttribute('aSilkMeta', new THREE.BufferAttribute(silkMeta, 4));
-    silkGeom.setIndex(new THREE.BufferAttribute(indices, 1));
+    const veilGeom = new THREE.BufferGeometry();
+    veilGeom.setAttribute('position', new THREE.BufferAttribute(vPositions, 3));
+    veilGeom.setAttribute('aSilkTangent', new THREE.BufferAttribute(vTangents, 3));
+    veilGeom.setAttribute('aSilkN1', new THREE.BufferAttribute(vNormals1, 3));
+    veilGeom.setAttribute('aSilkN2', new THREE.BufferAttribute(vNormals2, 3));
+    veilGeom.setAttribute('aSilkCoord', new THREE.BufferAttribute(vCoords, 4));
+    veilGeom.setAttribute('aSilkMeta', new THREE.BufferAttribute(vMeta, 4));
+    veilGeom.setIndex(new THREE.BufferAttribute(vIndices, 1));
+
+    const threadGeom = new THREE.BufferGeometry();
+    threadGeom.setAttribute('position', new THREE.BufferAttribute(tPositions, 3));
+    threadGeom.setAttribute('aSilkTangent', new THREE.BufferAttribute(tTangents, 3));
+    threadGeom.setAttribute('aSilkN1', new THREE.BufferAttribute(tNormals1, 3));
+    threadGeom.setAttribute('aSilkN2', new THREE.BufferAttribute(tNormals2, 3));
+    threadGeom.setAttribute('aSilkCoord', new THREE.BufferAttribute(tCoords, 4));
+    threadGeom.setAttribute('aSilkMeta', new THREE.BufferAttribute(tMeta, 4));
+    threadGeom.setIndex(new THREE.BufferAttribute(tIndices, 1));
 
     const stardustGeom = new THREE.BufferGeometry();
-    stardustGeom.setAttribute('position', new THREE.BufferAttribute(dustPositions, 3));
-    stardustGeom.setAttribute('aMoteMeta', new THREE.BufferAttribute(dustMeta, 4));
+    stardustGeom.setAttribute('position', new THREE.BufferAttribute(dPositions, 3));
+    stardustGeom.setAttribute('aSilkN1', new THREE.BufferAttribute(dNormals1, 3));
+    stardustGeom.setAttribute('aSilkN2', new THREE.BufferAttribute(dNormals2, 3));
+    stardustGeom.setAttribute('aMoteCoord', new THREE.BufferAttribute(dCoords, 4));
+    stardustGeom.setAttribute('aMoteMeta', new THREE.BufferAttribute(dMeta, 4));
 
-    return { silkGeom, stardustGeom };
+    return { veilGeom, threadGeom, stardustGeom };
 }
 
 // ---------------------------------------------------------------------------------------------
-// Layer A Shaders: Camera-Facing Multi-Strand Silk Ribbon Bundles
+// Shared Analytical 3D Silk Wave Manifold GLSL (keeps Veil, 168 Threads, and Stardust 100% locked)
 // ---------------------------------------------------------------------------------------------
-const SILK_STRINGS_VERT = /* glsl */ `
+const GLSL_SILK_WAVE_MANIFOLD = /* glsl */ `
+const float PI_VAL = 3.14159265;
+
+vec3 sampleSilkPalette(float h, vec3 c0, vec3 c1, vec3 c2, vec3 c3) {
+    float t = mod(h, 4.0);
+    if (t < 1.0) return mix(c0, c1, smoothstep(0.0, 1.0, t));
+    if (t < 2.0) return mix(c1, c2, smoothstep(0.0, 1.0, t - 1.0));
+    if (t < 3.0) return mix(c2, c3, smoothstep(0.0, 1.0, t - 2.0));
+    return mix(c3, c0, smoothstep(0.0, 1.0, t - 3.0));
+}
+
+// Softly attenuates mid/far silk brightness directly behind the central -Z lyric reading sightline
+// without punching an abrupt hole, preserving 100% lyric contrast while keeping mid-far silk visible.
+float evalLyricSightlineSoftener(vec3 anchorRelPos, float minFactor) {
+    if (anchorRelPos.z >= -1.5) return 1.0;
+    float invZ = 1.0 / max(-anchorRelPos.z, 1.5);
+    float tanX = abs(anchorRelPos.x) * invZ;
+    float tanY = abs(anchorRelPos.y - 0.16) * invZ;
+    float inSightBox = (1.0 - smoothstep(0.30, 0.68, tanX))
+                     * (1.0 - smoothstep(0.16, 0.42, tanY));
+    return mix(1.0, minFactor, inSightBox);
+}
+
+struct SilkWaveSample {
+    vec3 offset;
+    vec3 sheetNormal;
+    float sheenFlow;
+    float pluckGlow;
+};
+
+SilkWaveSample evalSilkWaveManifold(
+    float u,
+    float lateralS,
+    float ribbonIdx,
+    float sheetHalfWidth,
+    float ribbonPhase,
+    vec3 n1,
+    vec3 n2
+) {
+    float uClamped = clamp(u, 0.0, 1.0);
+    float sinU = max(sin(PI_VAL * uClamped), 0.0);
+    float pinEnv = pow(sinU, 0.52);
+
+    // 1. Multi-harmonic traveling 3D S-wave undulation along the ribbon spine
+    float flowDir = mod(ribbonIdx, 2.0) < 0.5 ? 1.0 : -1.0;
+    float tFlow = uTime * flowDir;
+
+    float w1A = sin(uClamped * 5.6 - tFlow * 0.48 + ribbonPhase);
+    float w2A = 0.42 * sin(uClamped * 11.2 - tFlow * 0.82 + ribbonPhase * 1.73);
+    float w1B = cos(uClamped * 4.7 - tFlow * 0.41 + ribbonPhase * 1.29);
+    float w2B = 0.36 * sin(uClamped * 9.4 + tFlow * 0.64 + ribbonPhase * 2.17);
+
+    float spineAmp = (1.08 + 0.46 * uBassSwell + 0.32 * uMidSwell) * (0.28 + 0.72 * pinEnv);
+    vec2 spineDisp = vec2(w1A + w2A, (w1B + w2B) * 0.82) * spineAmp;
+
+    // 2. Smooth 3D ribbon twist & banking -> creates authentic optical caustic silk folds!
+    float twistAngle = ribbonPhase * 0.75
+        + (uClamped - 0.5) * 3.15 * flowDir
+        + 1.08 * sin(uClamped * 4.1 - tFlow * 0.33 + ribbonPhase * 0.9)
+        + 0.30 * uMidSwell * sin(uClamped * 6.8 - tFlow * 0.66);
+
+    float ct = cos(twistAngle);
+    float st = sin(twistAngle);
+    vec3 latAxis = n1 * ct + n2 * st;
+    vec3 normAxis = -n1 * st + n2 * ct;
+
+    // 3. Breathing ribbon sheet width & transverse wind-in-silk flutter across [-1..+1]
+    float widthTaper = 0.30 + 0.78 * pow(sinU, 0.58);
+    float widthBreath = 0.84 + 0.22 * sin(uClamped * 4.8 - tFlow * 0.36 + ribbonPhase * 1.4) + 0.14 * uBassSwell;
+    float latDist = lateralS * sheetHalfWidth * widthTaper * widthBreath;
+
+    float flutterWave = sin(lateralS * 3.4 + uClamped * 7.8 - tFlow * 0.96 + ribbonPhase)
+        + 0.42 * cos(lateralS * 5.8 - uClamped * 11.4 + tFlow * 1.22 + ribbonPhase * 0.6);
+    float hemFlex = 0.42 + 0.58 * min(abs(lateralS), 1.25);
+    float flutterAmp = (0.22 + 0.18 * uMidSwell + 0.14 * uTrebleSwell) * hemFlex * (0.35 + 0.65 * pinEnv);
+    float normalDisp = flutterWave * flutterAmp;
+
+    // 4. Continuous autonomous flowing light sheen (流光高光扫掠)
+    float absS = abs(lateralS);
+    float sweepCoord1 = fract(uClamped * 1.15 - uTime * 0.135 * flowDir + ribbonPhase * 0.159 - absS * 0.075);
+    float sweepBell1 = exp(-pow((sweepCoord1 - 0.5) * 4.6, 2.0));
+    float sweepCoord2 = fract(uClamped * 1.85 - uTime * 0.21 * flowDir + ribbonPhase * 0.371 + 0.43 - absS * 0.055);
+    float sweepBell2 = exp(-pow((sweepCoord2 - 0.5) * 5.8, 2.0)) * 0.65;
+    float sheenFlow = clamp(sweepBell1 + sweepBell2, 0.0, 1.25);
+
+    // 5. Beat-triggered V-chevron harmonic wave packets gliding across all 24 parallel threads
+    float pluckGlow = 0.0;
+    float pluckLift = 0.0;
+    for (int i = 0; i < ${PLUCK_SLOT_COUNT}; i++) {
+        vec4 pk = uPlucks[i];
+        if (abs(pk.x - ribbonIdx) < 0.25) {
+            float age = uTime - pk.y;
+            if (age >= 0.0 && age < 4.2) {
+                float attack = smoothstep(0.0, 0.055, age);
+                float fade = 1.0 - smoothstep(2.6, 4.1, age);
+                float speed = 0.44;
+                // Subtle V-chevron lag from ribbon spine out to the silk hems
+                float chevronLag = absS * 0.065;
+                float front = pk.w >= 0.0
+                    ? (age * speed - 0.06 - chevronLag)
+                    : (1.06 - age * speed + chevronLag);
+                float du = uClamped - front;
+                float packet = exp(-du * du * 24.0) * attack * fade * pk.z;
+                pluckGlow += packet;
+                pluckLift += packet * (0.26 * sin(du * 19.0) + 0.16) * pinEnv;
+            }
+        }
+    }
+    pluckGlow = min(pluckGlow, 1.45);
+
+    vec3 totalOffset = n1 * spineDisp.x
+        + n2 * spineDisp.y
+        + latAxis * latDist
+        + normAxis * (normalDisp + pluckLift);
+
+    return SilkWaveSample(totalOffset, normalize(normAxis), sheenFlow, pluckGlow);
+}
+`;
+
+// ---------------------------------------------------------------------------------------------
+// Layer A Shaders: Translucent Silk Chiffon Veil (soft cohesive silk membrane between threads)
+// ---------------------------------------------------------------------------------------------
+const SILK_VEIL_VERT = /* glsl */ `
 attribute vec3 aSilkTangent;
 attribute vec3 aSilkN1;
 attribute vec3 aSilkN2;
-attribute vec4 aSilkCoord; // (u, side, bundleIdx, strandIdx)
-attribute vec4 aSilkMeta;  // (arcLen, halfWidth, bundlePhase, strandPhase)
+attribute vec4 aSilkCoord; // (u, lateralS, hueBase, ribbonIdx)
+attribute vec4 aSilkMeta;  // (sheetHalfWidth, arcLen, ribbonPhase, 0)
+
+uniform float uTime;
+uniform float uVisibility;
+uniform float uBassSwell;
+uniform float uMidSwell;
+uniform float uTrebleSwell;
+uniform vec3 uAnchor;
+uniform vec4 uPlucks[${PLUCK_SLOT_COUNT}];
+
+uniform vec3 uSilkCol0;
+uniform vec3 uSilkCol1;
+uniform vec3 uSilkCol2;
+uniform vec3 uSilkCol3;
+uniform vec3 uThemePrimary;
+uniform vec3 uThemeSecondary;
+uniform vec3 uThemeAccent;
+
+varying float vU;
+varying float vLateralS;
+varying float vAlpha;
+varying vec3 vColor;
+
+${GLSL_LYRIC_CORRIDOR_FN}
+${GLSL_SILK_WAVE_MANIFOLD}
+
+void main() {
+    if (uVisibility <= 0.002) {
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        vU = 0.0;
+        vLateralS = 0.0;
+        vAlpha = 0.0;
+        vColor = vec3(0.0);
+        return;
+    }
+
+    float u = aSilkCoord.x;
+    float lateralS = aSilkCoord.y;
+    float hueBase = aSilkCoord.z;
+    float ribbonIdx = aSilkCoord.w;
+
+    float sheetHalfWidth = aSilkMeta.x;
+    float ribbonPhase = aSilkMeta.z;
+
+    SilkWaveSample smp = evalSilkWaveManifold(
+        u,
+        lateralS,
+        ribbonIdx,
+        sheetHalfWidth,
+        ribbonPhase,
+        aSilkN1,
+        aSilkN2
+    );
+
+    vec3 localPos = position + smp.offset;
+    vec3 worldPos = (modelMatrix * vec4(localPos, 1.0)).xyz;
+    vec3 worldNorm = normalize(mat3(modelMatrix) * smp.sheetNormal);
+
+    vec3 toCam = cameraPosition - worldPos;
+    float camDist = max(length(toCam), 0.001);
+    vec3 viewDir = toCam / camDist;
+
+    // Grazing-angle silky Fresnel sheen so twisted ribbon folds glow like real translucent organza/chiffon
+    float ndotv = abs(dot(worldNorm, viewDir));
+    float fresnelSilk = mix(1.42, 0.58, pow(ndotv, 0.65));
+
+    float nearFade = smoothstep(3.5, 5.5, camDist);
+    float farFade = mix(1.0, 0.55, smoothstep(14.0, 36.0, camDist));
+    vec3 anchorRel = worldPos - uAnchor;
+    float corridor = evalLyricCorridorClearance(anchorRel, 0.94);
+    float sightSoft = evalLyricSightlineSoftener(anchorRel, 0.28);
+
+    float audioLift = 1.0 + 0.18 * uBassSwell + 0.16 * uMidSwell + 0.45 * smp.pluckGlow + 0.22 * smp.sheenFlow;
+
+    float hueCoord = hueBase + u * 0.92 + lateralS * 0.28 + 0.14 * sin(uTime * 0.12 + ribbonPhase);
+    vec3 baseCol = sampleSilkPalette(hueCoord, uSilkCol0, uSilkCol1, uSilkCol2, uSilkCol3);
+    vec3 themeTint = mix(uThemePrimary, uThemeAccent, 0.5 + 0.5 * lateralS);
+    vec3 col = mix(baseCol, themeTint, ${THEME_MIX_MAX.toFixed(3)});
+    col = mix(col, mix(uSilkCol2, uThemeSecondary, 0.30) * 1.18, clamp(smp.sheenFlow * 0.28 + smp.pluckGlow * 0.42, 0.0, 0.68));
+
+    vU = u;
+    vLateralS = lateralS;
+    vAlpha = uVisibility * nearFade * farFade * corridor * sightSoft * fresnelSilk * audioLift;
+    vColor = min(col, vec3(${VEIL_COLOR_CAP.toFixed(3)}));
+
+    gl_Position = projectionMatrix * viewMatrix * vec4(worldPos, 1.0);
+}
+`;
+
+const SILK_VEIL_FRAG = /* glsl */ `
+varying float vU;
+varying float vLateralS;
+varying float vAlpha;
+varying vec3 vColor;
+
+void main() {
+    if (vAlpha <= 0.002) discard;
+
+    float endTaper = pow(max(sin(3.14159265 * clamp(vU, 0.0, 1.0)), 0.0), 0.85);
+    // Softly feather lateral hems while keeping subtle luminous edge density
+    float absS = clamp(abs(vLateralS), 0.0, 1.0);
+    float lateralProfile = (0.62 + 0.38 * smoothstep(0.15, 0.82, absS)) * (1.0 - smoothstep(0.86, 1.0, absS));
+
+    float alpha = min(vAlpha * endTaper * lateralProfile * 0.048, ${VEIL_ALPHA_CAP.toFixed(3)});
+    if (alpha < 0.0012) discard;
+
+    gl_FragColor = vec4(min(vColor, vec3(${VEIL_COLOR_CAP.toFixed(3)})), alpha);
+    #include <colorspace_fragment>
+    gl_FragColor.rgb = min(gl_FragColor.rgb, vec3(${VEIL_COLOR_CAP.toFixed(3)}));
+}
+`;
+
+// ---------------------------------------------------------------------------------------------
+// Layer B Shaders: 168 Woven Parallel Gossamer Silk Threads (Camera-Billboarded Antialiased Ribbons)
+// ---------------------------------------------------------------------------------------------
+const SILK_THREADS_VERT = /* glsl */ `
+attribute vec3 aSilkTangent;
+attribute vec3 aSilkN1;
+attribute vec3 aSilkN2;
+attribute vec4 aSilkCoord; // (u, lateralS, quadSide, ribbonIdx)
+attribute vec4 aSilkMeta;  // (sheetHalfWidth, threadHalfWidth, ribbonPhase, threadSeed)
 
 uniform float uTime;
 uniform float uVisibility;
@@ -311,220 +753,172 @@ uniform float uBassSwell;
 uniform float uMidSwell;
 uniform float uTrebleSwell;
 uniform vec3 uAnchor;
-uniform vec4 uPlucks[${PLUCK_SLOT_COUNT}]; // (bundleIndex, birthTime, strength, travelDir)
+uniform vec4 uPlucks[${PLUCK_SLOT_COUNT}];
 
-uniform vec3 uSilkCol0; // #5c849e cool moonlit cyan-slate
-uniform vec3 uSilkCol1; // #8676a3 soft twilight amethyst
-uniform vec3 uSilkCol2; // #9c8a76 warm champagne silk
-uniform vec3 uSilkCol3; // #568a88 gossamer jade-teal
-
+uniform vec3 uSilkCol0;
+uniform vec3 uSilkCol1;
+uniform vec3 uSilkCol2;
+uniform vec3 uSilkCol3;
 uniform vec3 uThemePrimary;
 uniform vec3 uThemeSecondary;
 uniform vec3 uThemeAccent;
 
 varying float vRibbonU;
-varying float vRibbonV;
+varying float vQuadV;
 varying float vAlpha;
-varying float vPluckGlow;
+varying float vHighlight;
 varying vec3 vColor;
 
 ${GLSL_LYRIC_CORRIDOR_FN}
-
-const float PI_VAL = 3.14159265;
-
-vec3 sampleSilkPalette(float h) {
-    float t = mod(h, 4.0);
-    if (t < 1.0) return mix(uSilkCol0, uSilkCol1, smoothstep(0.0, 1.0, t));
-    if (t < 2.0) return mix(uSilkCol1, uSilkCol2, smoothstep(0.0, 1.0, t - 1.0));
-    if (t < 3.0) return mix(uSilkCol2, uSilkCol3, smoothstep(0.0, 1.0, t - 2.0));
-    return mix(uSilkCol3, uSilkCol0, smoothstep(0.0, 1.0, t - 3.0));
-}
-
-// Evaluates transverse displacement (along N1, N2) and accumulates traveling harmonic pluck glow
-vec3 evalSilkTransverse(
-    float u,
-    float bundleIdx,
-    float strandIdx,
-    float bundlePhase,
-    float strandPhase
-) {
-    float envPin = sin(PI_VAL * clamp(u, 0.0, 1.0));
-    float fanEnv = pow(max(envPin, 0.0), 0.68);
-
-    // 1. Living bow-hair sub-strand fanning & gentle helical weave across the 6 filaments
-    float twistDir = mod(bundleIdx, 2.0) > 0.5 ? 1.0 : -1.0;
-    float weaveAngle = strandPhase
-        + u * (3.1 + 0.35 * mod(bundleIdx, 3.0)) * twistDir
-        + uTime * 0.075 * twistDir;
-    float fanBreath = 0.5 + 0.5 * sin(uTime * 0.21 + bundlePhase + u * 2.3);
-    float fanRadius = (0.15 + 0.23 * fanBreath + 0.07 * uMidSwell) * fanEnv;
-    vec2 fanDisp = vec2(cos(weaveAngle), sin(weaveAngle) * 0.72) * fanRadius;
-
-    // 2. Continuous supple standing-wave sway: fundamental + 2nd + 3rd harmonics + micro-phase
-    float w1 = 0.33 + 0.024 * mod(bundleIdx, 4.0) + strandIdx * 0.006;
-    float w2 = 0.59 + 0.032 * mod(bundleIdx, 3.0) + strandIdx * 0.009;
-    float w3 = 0.91 + 0.038 * mod(bundleIdx, 5.0) - strandIdx * 0.007;
-    float microPh = strandPhase * 0.42;
-    float swayAmp = 0.48 + 0.20 * uBassSwell + 0.16 * uMidSwell;
-
-    float h1x = sin(PI_VAL * u) * cos(w1 * uTime + bundlePhase + microPh * 0.45);
-    float h2x = 0.34 * sin(2.0 * PI_VAL * u) * cos(w2 * uTime + bundlePhase * 1.37 + microPh * 0.82);
-    float h3x = 0.15 * sin(3.0 * PI_VAL * u) * sin(w3 * uTime + bundlePhase * 2.11 + microPh * 1.15);
-
-    float h1y = sin(PI_VAL * u) * sin(w1 * 0.87 * uTime + bundlePhase * 1.21 + microPh * 0.52);
-    float h2y = 0.30 * sin(2.0 * PI_VAL * u) * sin(w2 * 0.93 * uTime + bundlePhase * 1.83 + microPh * 0.91);
-    float h3y = 0.13 * sin(3.0 * PI_VAL * u) * cos(w3 * 0.89 * uTime + bundlePhase * 2.47 + microPh * 1.28);
-
-    vec2 swayDisp = vec2(h1x + h2x + h3x, (h1y + h2y + h3y) * 0.78) * swayAmp;
-
-    // 3. Harmonic plucking from 6-slot ring buffer: damped transverse oscillation + gliding wave packet
-    vec2 pluckDisp = vec2(0.0);
-    float glowAcc = 0.0;
-
-    for (int i = 0; i < ${PLUCK_SLOT_COUNT}; i++) {
-        vec4 pk = uPlucks[i];
-        if (abs(pk.x - bundleIdx) < 0.25) {
-            float age = uTime - pk.y;
-            if (age >= 0.0 && age < 4.5) {
-                float attack = smoothstep(0.0, 0.06, age);
-                float decay = exp(-age * 1.06);
-                float amp = pk.z * attack * decay;
-
-                float vib1 = sin(PI_VAL * u) * sin(age * 6.6 + microPh * 0.48);
-                float vib2 = 0.38 * sin(2.0 * PI_VAL * u) * sin(age * 12.8 + microPh * 0.85 + 0.55);
-                float vib3 = 0.17 * sin(3.0 * PI_VAL * u) * sin(age * 18.9 + microPh * 1.18 + 1.10);
-
-                float polAng = bundlePhase * 0.65 + pk.w * 0.7;
-                vec2 polDir = vec2(cos(polAng), sin(polAng));
-                pluckDisp += polDir * ((vib1 + vib2 + vib3) * 0.34 * amp);
-
-                // Silky harmonic wave packet gliding smoothly from one end of the bundle to the other
-                float speed = 0.35;
-                float front = pk.w >= 0.0 ? (age * speed - 0.05) : (1.05 - age * speed);
-                float du = u - front;
-                float packet = exp(-du * du * 26.0) * attack * (1.0 - smoothstep(2.7, 3.9, age)) * pk.z;
-                pluckDisp += vec2(-polDir.y, polDir.x) * (packet * 0.13 * sin(du * 21.0) * envPin);
-                glowAcc += packet;
-            }
-        }
-    }
-
-    vec2 totalDisp = fanDisp + swayDisp + pluckDisp;
-    return vec3(totalDisp, min(glowAcc, 1.35));
-}
+${GLSL_SILK_WAVE_MANIFOLD}
 
 void main() {
     if (uVisibility <= 0.002) {
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         vRibbonU = 0.0;
-        vRibbonV = 0.0;
+        vQuadV = 0.0;
         vAlpha = 0.0;
-        vPluckGlow = 0.0;
+        vHighlight = 0.0;
         vColor = vec3(0.0);
         return;
     }
 
     float u = aSilkCoord.x;
-    float side = aSilkCoord.y;
-    float bundleIdx = aSilkCoord.z;
-    float strandIdx = aSilkCoord.w;
+    float lateralS = aSilkCoord.y;
+    float quadSide = aSilkCoord.z;
+    float ribbonIdx = aSilkCoord.w;
 
-    float arcLen = aSilkMeta.x;
-    float halfWidth = aSilkMeta.y;
-    float bundlePhase = aSilkMeta.z;
-    float strandPhase = aSilkMeta.w;
+    float sheetHalfWidth = aSilkMeta.x;
+    float threadHalfWidth = aSilkMeta.y;
+    float ribbonPhase = aSilkMeta.z;
+    float threadSeed = aSilkMeta.w;
 
-    vec3 evalCurr = evalSilkTransverse(u, bundleIdx, strandIdx, bundlePhase, strandPhase);
-    float uPrev = max(0.0, u - 0.008);
-    float uNext = min(1.0, u + 0.008);
-    vec2 dispPrev = evalSilkTransverse(uPrev, bundleIdx, strandIdx, bundlePhase, strandPhase).xy;
-    vec2 dispNext = evalSilkTransverse(uNext, bundleIdx, strandIdx, bundlePhase, strandPhase).xy;
-    vec2 dDispDu = (dispNext - dispPrev) / max(uNext - uPrev, 0.004);
+    SilkWaveSample smp = evalSilkWaveManifold(
+        u,
+        lateralS,
+        ribbonIdx,
+        sheetHalfWidth,
+        ribbonPhase,
+        aSilkN1,
+        aSilkN2
+    );
 
-    vec3 localCenter = position + aSilkN1 * evalCurr.x + aSilkN2 * evalCurr.y;
-    vec3 localTangent = normalize(aSilkTangent * arcLen + aSilkN1 * dDispDu.x + aSilkN2 * dDispDu.y);
+    // Finite-difference deformed thread tangent for accurate camera-facing billboard cross-axis & Kajiya-Kay sheen
+    float du = 0.007;
+    float uPrev = max(0.0, u - du);
+    float uNext = min(1.0, u + du);
+    vec3 offPrev = evalSilkWaveManifold(uPrev, lateralS, ribbonIdx, sheetHalfWidth, ribbonPhase, aSilkN1, aSilkN2).offset;
+    vec3 offNext = evalSilkWaveManifold(uNext, lateralS, ribbonIdx, sheetHalfWidth, ribbonPhase, aSilkN1, aSilkN2).offset;
+
+    // Approximate spine chord step from base tangent (average ribbon arc length ~36m)
+    vec3 dPosDu = aSilkTangent * 36.0 + (offNext - offPrev) / max(uNext - uPrev, 0.004);
+    vec3 localCenter = position + smp.offset;
+    vec3 localTangent = normalize(dPosDu);
 
     vec3 worldCenter = (modelMatrix * vec4(localCenter, 1.0)).xyz;
     vec3 worldTangent = normalize(mat3(modelMatrix) * localTangent);
+    vec3 worldSheetNormal = normalize(mat3(modelMatrix) * smp.sheetNormal);
 
     vec3 toCam = cameraPosition - worldCenter;
     float camDist = max(length(toCam), 0.001);
     vec3 viewDir = toCam / camDist;
 
-    // Camera-facing billboard ribbon cross-axis: cross(normalize(worldTangent), normalize(cameraPosition - worldPos))
     vec3 crossVec = cross(worldTangent, viewDir);
     float crossLen = length(crossVec);
     vec3 fallbackAxis = normalize(mat3(modelMatrix) * aSilkN1);
     vec3 ribbonRight = crossLen > 0.001 ? (crossVec / crossLen) : fallbackAxis;
 
-    // Analytical sub-pixel antialiasing floor: keep quad >= ~4px wide at far distances with energy conservation
+    // Sub-pixel analytical AA floor: keep fine silk thread >= ~3.4px across dual-4K Micro-OLED with energy conservation
     float focalY = max(uViewportH * projectionMatrix[1][1] * 0.5, 360.0);
-    float minWorldHalfW = 2.05 * camDist / focalY;
-    float naturalHalfW = halfWidth * (0.48 + 0.52 * sin(PI_VAL * clamp(u, 0.0, 1.0))) * (1.0 + 0.14 * evalCurr.z);
+    float minWorldHalfW = 1.72 * camDist / focalY;
+    float naturalHalfW = threadHalfWidth
+        * (0.45 + 0.55 * sin(PI_VAL * clamp(u, 0.0, 1.0)))
+        * (1.0 + 0.16 * smp.sheenFlow + 0.24 * smp.pluckGlow);
     float effHalfW = max(naturalHalfW, minWorldHalfW);
-    float aaEnergyScale = clamp(naturalHalfW / max(effHalfW, 0.0001), 0.36, 1.0);
+    float aaEnergyScale = clamp(naturalHalfW / max(effHalfW, 0.0001), 0.44, 1.0);
 
-    vec3 finalWorldPos = worldCenter + ribbonRight * (side * effHalfW);
+    vec3 finalWorldPos = worldCenter + ribbonRight * (quadSide * effHalfW);
 
-    float nearFade = smoothstep(3.2, 4.6, camDist);
-    float corridor = evalLyricCorridorClearance(worldCenter - uAnchor, 0.92);
+    // Kajiya-Kay anisotropic silk fiber sheen + caustic edge-fold accumulation balance
+    float sinTV = sqrt(max(0.0, 1.0 - pow(dot(worldTangent, viewDir), 2.0)));
+    float kajiyaSheen = pow(sinTV, 2.2);
+    float sheetNdotV = abs(dot(worldSheetNormal, viewDir));
+    // Gently moderate individual thread alpha when 24 threads overlap edge-on at a caustic fold so the fold glows silkily without clipping
+    float causticBalance = mix(0.48, 1.0, smoothstep(0.0, 0.48, sheetNdotV));
+
+    float nearFade = smoothstep(3.2, 4.8, camDist);
     float farDimT = smoothstep(14.0, 38.0, camDist);
-    float farAlpha = mix(1.0, 0.52, farDimT);
+    float farAlpha = mix(1.0, 0.62, farDimT);
 
-    float strandVariation = 0.78 + 0.22 * sin(strandPhase * 1.7 + u * 4.5 + uTime * 0.35);
-    float audioLift = 1.0 + 0.14 * uMidSwell + 0.12 * uTrebleSwell + 0.34 * evalCurr.z;
+    vec3 anchorRel = worldCenter - uAnchor;
+    float corridor = evalLyricCorridorClearance(anchorRel, 0.94);
+    float sightSoft = evalLyricSightlineSoftener(anchorRel, 0.36);
+
+    // Delicate per-thread shimmer & hem accentuation
+    float hemAccent = 0.86 + 0.24 * smoothstep(0.55, 1.0, abs(lateralS));
+    float threadShimmer = 0.82 + 0.18 * sin(threadSeed * 19.4 + u * 6.2 - uTime * 0.65);
+    float highlight = clamp(0.42 * smp.sheenFlow + 0.78 * smp.pluckGlow + 0.24 * kajiyaSheen, 0.0, 1.45);
+    float audioLift = 1.0 + 0.16 * uMidSwell + 0.16 * uTrebleSwell + 0.36 * highlight;
 
     vRibbonU = u;
-    vRibbonV = side;
-    vPluckGlow = evalCurr.z;
-    vAlpha = uVisibility * nearFade * corridor * farAlpha * aaEnergyScale * strandVariation * audioLift;
+    vQuadV = quadSide;
+    vHighlight = highlight;
+    vAlpha = uVisibility
+        * nearFade
+        * farAlpha
+        * corridor
+        * sightSoft
+        * aaEnergyScale
+        * causticBalance
+        * hemAccent
+        * threadShimmer
+        * audioLift;
 
-    // Silky harmonic color palette blended softly with comfort-clamped theme colors
-    float hueCoord = bundleIdx * 0.67 + strandIdx * 0.18 + u * 0.55 + 0.08 * sin(uTime * 0.08 + bundlePhase);
-    vec3 baseCol = sampleSilkPalette(hueCoord);
-    vec3 themeCol = mod(bundleIdx + strandIdx, 3.0) < 1.0
+    // Luminous two-tone iridescent silk gradient across both u (length) and lateralS (width)
+    float hueBase = ribbonIdx * 0.62 + u * 0.95 + lateralS * 0.38 + 0.12 * sin(uTime * 0.11 + ribbonPhase);
+    vec3 baseCol = sampleSilkPalette(hueBase, uSilkCol0, uSilkCol1, uSilkCol2, uSilkCol3);
+    vec3 themeCol = lateralS < -0.25
         ? uThemePrimary
-        : (mod(bundleIdx + strandIdx, 3.0) < 2.0 ? uThemeAccent : uThemeSecondary);
+        : (lateralS > 0.25 ? uThemeAccent : uThemeSecondary);
     vec3 col = mix(baseCol, themeCol, ${THEME_MIX_MAX.toFixed(3)});
 
-    // Soft pearl-warmth lift along gliding harmonic wave packet (strictly capped by Micro-OLED core ceiling)
-    vec3 harmonicHighlight = mix(col * 1.32, mix(uSilkCol2, uThemeAccent, 0.35) * 1.28, 0.5);
-    col = mix(col, harmonicHighlight, clamp(evalCurr.z * 0.65, 0.0, 0.75));
-    col *= mix(1.0, 0.76, farDimT);
+    // Translucent pearlescent highlight along gliding light sweeps & beat chevron pulses
+    vec3 pearlSheen = mix(uSilkCol2, mix(vec3(0.72, 0.78, 0.86), uThemeAccent, 0.32), 0.48) * 1.16;
+    col = mix(col, pearlSheen, clamp(highlight * 0.52, 0.0, 0.72));
+    col *= (0.86 + 0.22 * kajiyaSheen) * mix(1.0, 0.82, farDimT);
 
     vColor = min(col, vec3(${CORE_COLOR_CAP.toFixed(3)}));
     gl_Position = projectionMatrix * viewMatrix * vec4(finalWorldPos, 1.0);
 }
 `;
 
-const SILK_STRINGS_FRAG = /* glsl */ `
+const SILK_THREADS_FRAG = /* glsl */ `
 varying float vRibbonU;
-varying float vRibbonV;
+varying float vQuadV;
 varying float vAlpha;
-varying float vPluckGlow;
+varying float vHighlight;
 varying vec3 vColor;
 
 void main() {
     if (vAlpha <= 0.002) discard;
 
     float u = clamp(vRibbonU, 0.0, 1.0);
-    float v = clamp(vRibbonV, -1.0, 1.0);
+    float v = clamp(vQuadV, -1.0, 1.0);
 
-    // Smooth longitudinal end-taper so both ends vanish into pure #000000 darkness with zero hard tips
-    float endTaper = pow(max(sin(3.14159265 * u), 0.0), 0.8);
+    // Smooth longitudinal end-taper into pure #000000 Micro-OLED black
+    float endTaper = pow(max(sin(3.14159265 * u), 0.0), 0.72);
 
-    // Antialiased silk cross-section: fine inner core + wide gossamer outer glow + smooth quad-edge feather
-    float core = exp(-v * v * 14.0) * 0.55;
-    float halo = exp(-v * v * 2.6) * 0.22;
-    float edgeFeather = 1.0 - smoothstep(0.82, 1.0, abs(v));
+    // Crisp luminous silk filament core + translucent gossamer halo
+    float core = exp(-v * v * 15.5) * 0.84;
+    float halo = exp(-v * v * 3.0) * 0.28;
+    float edgeFeather = 1.0 - smoothstep(0.80, 1.0, abs(v));
     float profile = (core + halo) * edgeFeather;
 
-    float alpha = min(vAlpha * profile * endTaper * 0.68, ${SILK_ALPHA_CAP.toFixed(3)});
+    float alpha = min(vAlpha * profile * endTaper * 0.84, ${THREAD_ALPHA_CAP.toFixed(3)});
     if (alpha < 0.0015) discard;
 
-    // Subtle luminous core-to-halo sheen across the filament thickness
     float coreRatio = clamp(core / max(core + halo, 0.001), 0.0, 1.0);
-    vec3 col = vColor * (0.82 + 0.24 * coreRatio + 0.14 * vPluckGlow * coreRatio);
+    vec3 col = vColor * (0.86 + 0.24 * coreRatio + 0.16 * vHighlight * coreRatio);
 
     gl_FragColor = vec4(min(col, vec3(${CORE_COLOR_CAP.toFixed(3)})), alpha);
     #include <colorspace_fragment>
@@ -533,35 +927,43 @@ void main() {
 `;
 
 // ---------------------------------------------------------------------------------------------
-// Layer B Shaders: Gossamer Harmonic Stardust (Rosin Motes)
+// Layer C Shaders: Wave-Riding Harmonic Silk Stardust (Micro-Sparks & Soft Bokeh Floating Dust)
 // ---------------------------------------------------------------------------------------------
 const SILK_STARDUST_VERT = /* glsl */ `
-attribute vec4 aMoteMeta; // (bundleIdx, uAlong, worldSize, phase)
+attribute vec3 aSilkN1;
+attribute vec3 aSilkN2;
+attribute vec4 aMoteCoord; // (uAlong, lateralS, normalLift, ribbonIdx)
+attribute vec4 aMoteMeta;  // (sheetHalfWidth, worldSize, ribbonPhase, moteSeed)
 
 uniform float uTime;
 uniform float uVisibility;
 uniform float uViewportH;
-uniform float uTrebleSwell;
+uniform float uBassSwell;
 uniform float uMidSwell;
+uniform float uTrebleSwell;
 uniform vec3 uAnchor;
 uniform vec4 uPlucks[${PLUCK_SLOT_COUNT}];
 
 uniform vec3 uSilkCol0;
 uniform vec3 uSilkCol1;
 uniform vec3 uSilkCol2;
+uniform vec3 uSilkCol3;
 uniform vec3 uThemePrimary;
 uniform vec3 uThemeAccent;
 
 varying vec3 vColor;
 varying float vAlpha;
+varying float vSoftness;
 
 ${GLSL_LYRIC_CORRIDOR_FN}
+${GLSL_SILK_WAVE_MANIFOLD}
 
 void cullMote() {
     gl_PointSize = 0.0;
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     vColor = vec3(0.0);
     vAlpha = 0.0;
+    vSoftness = 0.0;
 }
 
 void main() {
@@ -570,50 +972,52 @@ void main() {
         return;
     }
 
-    float bundleIdx = aMoteMeta.x;
-    float uAlong = aMoteMeta.y;
-    float worldSize = aMoteMeta.z;
-    float phase = aMoteMeta.w;
+    float uAlong = aMoteCoord.x;
+    float lateralS = aMoteCoord.y;
+    float normalLift = aMoteCoord.z;
+    float ribbonIdx = aMoteCoord.w;
 
-    // Gentle 3D rosin curl drift around the filament mid-spans
-    vec3 p = position;
-    float t = uTime * 0.11 + phase * 6.2831853;
-    vec3 curl = vec3(
-        sin(t + p.y * 0.24) * cos(t * 0.73 - p.z * 0.18),
-        sin(t * 0.84 + p.z * 0.21) * cos(t * 0.61 + p.x * 0.19),
-        cos(t * 0.79 - p.x * 0.22) * sin(t * 0.67 + p.y * 0.20)
-    ) * (0.55 + 0.42 * phase);
-    p += curl;
+    float sheetHalfWidth = aMoteMeta.x;
+    float worldSize = aMoteMeta.y;
+    float ribbonPhase = aMoteMeta.z;
+    float moteSeed = aMoteMeta.w;
 
-    // Nearby harmonic pluck shimmer as wave packets glide past uAlong on the parent bundle
-    float pluckSparkle = 0.0;
-    for (int i = 0; i < ${PLUCK_SLOT_COUNT}; i++) {
-        vec4 pk = uPlucks[i];
-        if (abs(pk.x - bundleIdx) < 0.25) {
-            float age = uTime - pk.y;
-            if (age >= 0.0 && age < 4.4) {
-                float front = pk.w >= 0.0 ? (age * 0.35 - 0.05) : (1.05 - age * 0.35);
-                float du = uAlong - front;
-                float passWave = exp(-du * du * 14.0) * smoothstep(0.0, 0.10, age) * exp(-age * 0.62);
-                pluckSparkle += passWave * pk.z;
-            }
-        }
-    }
-    pluckSparkle = min(pluckSparkle, 1.25);
+    // Evaluate live silk wave position so stardust genuinely rides and rises off the undulating silk crests
+    SilkWaveSample smp = evalSilkWaveManifold(
+        uAlong,
+        clamp(lateralS, -1.15, 1.15),
+        ribbonIdx,
+        sheetHalfWidth,
+        ribbonPhase,
+        aSilkN1,
+        aSilkN2
+    );
 
-    vec3 worldPos = (modelMatrix * vec4(p, 1.0)).xyz;
+    float t = uTime * (0.16 + 0.08 * moteSeed) + moteSeed * 6.2831853;
+    vec3 curlDrift = vec3(
+        sin(t + position.y * 0.22) * cos(t * 0.71 - position.z * 0.17),
+        sin(t * 0.86 + position.z * 0.19) * cos(t * 0.63 + position.x * 0.18),
+        cos(t * 0.77 - position.x * 0.21) * sin(t * 0.69 + position.y * 0.19)
+    ) * (0.45 + 0.55 * moteSeed);
+
+    // Beat pulse & light sweep gently waft motes away from the silk crest
+    float crestLift = normalLift * (0.68 + 0.36 * smp.pluckGlow + 0.18 * uTrebleSwell);
+    vec3 localPos = position + smp.offset + smp.sheetNormal * crestLift + curlDrift;
+
+    vec3 worldPos = (modelMatrix * vec4(localPos, 1.0)).xyz;
     float camDist = distance(worldPos, cameraPosition);
 
-    float nearFade = smoothstep(3.2, 4.6, camDist);
-    float corridor = evalLyricCorridorClearance(worldPos - uAnchor, 0.92);
-    float farDimT = smoothstep(12.0, 38.0, camDist);
+    float nearFade = smoothstep(3.2, 4.8, camDist);
+    float farDimT = smoothstep(13.0, 38.0, camDist);
+    vec3 anchorRel = worldPos - uAnchor;
+    float corridor = evalLyricCorridorClearance(anchorRel, 0.94);
+    float sightSoft = evalLyricSightlineSoftener(anchorRel, 0.32);
 
-    // Slow gentle shimmer modulated by trebleSustained and passing bundle plucks
-    float shimmer = 0.58 + 0.42 * sin(uTime * (0.75 + 0.65 * phase) + phase * 12.56637);
-    float trebleLift = 1.0 + uTrebleSwell * (0.35 + 0.25 * shimmer) + 0.12 * uMidSwell;
-    float baseAlpha = (0.12 + 0.13 * shimmer + 0.15 * pluckSparkle) * trebleLift;
+    float twinkle = 0.54 + 0.46 * sin(uTime * (0.95 + 1.15 * moteSeed) + moteSeed * 18.8495);
+    float energy = 0.18 + 0.18 * twinkle + 0.26 * smp.pluckGlow + 0.14 * smp.sheenFlow;
+    float trebleBoost = 1.0 + uTrebleSwell * (0.42 + 0.28 * twinkle) + 0.16 * uMidSwell;
 
-    float alpha = baseAlpha * uVisibility * nearFade * corridor * mix(1.0, 0.38, farDimT);
+    float alpha = energy * trebleBoost * uVisibility * nearFade * corridor * sightSoft * mix(1.0, 0.44, farDimT);
     alpha = min(alpha, ${STARDUST_ALPHA_CAP.toFixed(3)});
     if (alpha < 0.002) {
         cullMote();
@@ -626,37 +1030,39 @@ void main() {
         return;
     }
 
-    float dynSize = worldSize * (1.0 + 0.18 * uTrebleSwell + 0.24 * pluckSparkle);
+    float dynSize = worldSize * (1.0 + 0.22 * uTrebleSwell + 0.30 * smp.pluckGlow);
     float px = dynSize * uViewportH * projectionMatrix[1][1] * 0.5 / (-mvPos.z);
-    gl_PointSize = clamp(px, 2.4, 15.5);
+    gl_PointSize = clamp(px, 2.2, 16.5);
     gl_Position = projectionMatrix * mvPos;
 
-    vec3 dustBase = phase < 0.45
-        ? mix(uSilkCol0, uSilkCol2, phase * 2.0)
-        : mix(uSilkCol2, uSilkCol1, (phase - 0.45) * 1.8);
-    vec3 themeTint = mix(uThemePrimary, uThemeAccent, phase);
+    float hueCoord = ribbonIdx * 0.62 + uAlong * 0.95 + moteSeed * 1.15;
+    vec3 dustBase = sampleSilkPalette(hueCoord, uSilkCol0, uSilkCol1, uSilkCol2, uSilkCol3);
+    vec3 themeTint = mix(uThemePrimary, uThemeAccent, moteSeed);
     vec3 col = mix(dustBase, themeTint, ${THEME_MIX_MAX.toFixed(3)});
-    col *= (0.86 + 0.24 * pluckSparkle + 0.14 * uTrebleSwell) * mix(1.0, 0.72, farDimT);
+    col *= (0.92 + 0.28 * smp.pluckGlow + 0.18 * uTrebleSwell) * mix(1.0, 0.78, farDimT);
 
     vColor = min(col, vec3(${CORE_COLOR_CAP.toFixed(3)}));
     vAlpha = alpha;
+    vSoftness = smoothstep(0.11, 0.22, worldSize);
 }
 `;
 
 const SILK_STARDUST_FRAG = /* glsl */ `
 varying vec3 vColor;
 varying float vAlpha;
+varying float vSoftness;
 
 void main() {
     vec2 pt = gl_PointCoord - vec2(0.5);
     float r = length(pt);
     if (r >= 0.5) discard;
 
-    // Soft-focus rosin bokeh profile: wide velvety halo + gentle center
-    float softHalo = pow(clamp(1.0 - r * 2.0, 0.0, 1.0), 1.85);
-    float silkyCenter = exp(-r * r * 20.0) * 0.38;
-    float alpha = min(vAlpha * (softHalo * 0.68 + silkyCenter), ${STARDUST_ALPHA_CAP.toFixed(3)});
-    alpha = min(alpha, ${SILK_ALPHA_CAP.toFixed(3)});
+    // Dual-character dust profile: crisp diamond-round micro-sparks (vSoftness~0) & velvety bokeh orbs (vSoftness~1)
+    float bokehHalo = pow(clamp(1.0 - r * 2.0, 0.0, 1.0), 1.75);
+    float sparkCore = exp(-r * r * 26.0);
+    float profile = mix(sparkCore * 0.85 + bokehHalo * 0.35, bokehHalo * 0.72 + sparkCore * 0.28, vSoftness);
+
+    float alpha = min(vAlpha * profile, ${STARDUST_ALPHA_CAP.toFixed(3)});
     if (alpha < 0.0018) discard;
 
     gl_FragColor = vec4(min(vColor, vec3(${CORE_COLOR_CAP.toFixed(3)})), alpha);
@@ -682,10 +1088,10 @@ const SilkStringsStage: React.FC<SpatialLazyEnvLayerProps & { onIdle: () => void
         lastPulseSeq: envRef.current.audio.pulseSeq,
         pluckCursor: 0,
         bandRoundRobin: 0,
-        lastPluckedBundle: -1,
+        lastPluckedRibbon: -1,
     });
 
-    const { silkGeom, stardustGeom } = useMemo(() => buildSilkAndStardustGeometries(), []);
+    const { veilGeom, threadGeom, stardustGeom } = useMemo(() => buildSilkWaveGeometries(), []);
 
     const sharedUniforms = useMemo(
         () => ({
@@ -702,22 +1108,39 @@ const SilkStringsStage: React.FC<SpatialLazyEnvLayerProps & { onIdle: () => void
                     () => new THREE.Vector4(-1, -100, 0, 1),
                 ),
             },
-            uSilkCol0: { value: new THREE.Color('#5c849e') },
-            uSilkCol1: { value: new THREE.Color('#8676a3') },
-            uSilkCol2: { value: new THREE.Color('#9c8a76') },
-            uSilkCol3: { value: new THREE.Color('#568a88') },
-            uThemePrimary: { value: new THREE.Color('#4a728a') },
-            uThemeSecondary: { value: new THREE.Color('#6a5a86') },
-            uThemeAccent: { value: new THREE.Color('#4e7c7b') },
+            // Luminous translucent Micro-OLED safe silk palette (Moonlit Aqua, Iris Violet, Rose Champagne, Celadon Jade)
+            uSilkCol0: { value: new THREE.Color('#4cc2e4') },
+            uSilkCol1: { value: new THREE.Color('#9a84ea') },
+            uSilkCol2: { value: new THREE.Color('#df96ba') },
+            uSilkCol3: { value: new THREE.Color('#56d2b6') },
+            uThemePrimary: { value: new THREE.Color('#4f7898') },
+            uThemeSecondary: { value: new THREE.Color('#746296') },
+            uThemeAccent: { value: new THREE.Color('#528c8a') },
         }),
         [],
     );
 
-    const silkMat = useMemo(
+    const veilMat = useMemo(
         () =>
             new THREE.ShaderMaterial({
-                vertexShader: SILK_STRINGS_VERT,
-                fragmentShader: SILK_STRINGS_FRAG,
+                vertexShader: SILK_VEIL_VERT,
+                fragmentShader: SILK_VEIL_FRAG,
+                uniforms: sharedUniforms,
+                transparent: true,
+                blending: THREE.AdditiveBlending,
+                side: THREE.DoubleSide,
+                depthWrite: false,
+                depthTest: true,
+                toneMapped: false,
+            }),
+        [sharedUniforms],
+    );
+
+    const threadMat = useMemo(
+        () =>
+            new THREE.ShaderMaterial({
+                vertexShader: SILK_THREADS_VERT,
+                fragmentShader: SILK_THREADS_FRAG,
                 uniforms: sharedUniforms,
                 transparent: true,
                 blending: THREE.AdditiveBlending,
@@ -749,12 +1172,14 @@ const SilkStringsStage: React.FC<SpatialLazyEnvLayerProps & { onIdle: () => void
             groupRef.current.position.copy(envRef.current.anchorPos);
         }
         return () => {
-            silkGeom.dispose();
+            veilGeom.dispose();
+            threadGeom.dispose();
             stardustGeom.dispose();
-            silkMat.dispose();
+            veilMat.dispose();
+            threadMat.dispose();
             stardustMat.dispose();
         };
-    }, [silkGeom, stardustGeom, silkMat, stardustMat, envRef]);
+    }, [veilGeom, threadGeom, stardustGeom, veilMat, threadMat, stardustMat, envRef]);
 
     useFrame(() => {
         const env = envRef.current;
@@ -770,28 +1195,38 @@ const SilkStringsStage: React.FC<SpatialLazyEnvLayerProps & { onIdle: () => void
 
         const s = st.current;
         const frozen = env.isFrozen;
-        s.bassSwell = THREE.MathUtils.damp(s.bassSwell, frozen ? 0 : env.audio.bassSustained, 1.4, env.rawDt);
-        s.midSwell = THREE.MathUtils.damp(s.midSwell, frozen ? 0 : env.audio.midSustained, 1.8, env.rawDt);
-        s.trebleSwell = THREE.MathUtils.damp(s.trebleSwell, frozen ? 0 : env.audio.trebleSustained, 2.2, env.rawDt);
+        s.bassSwell = THREE.MathUtils.damp(s.bassSwell, frozen ? 0 : env.audio.bassSustained, 1.5, env.rawDt);
+        s.midSwell = THREE.MathUtils.damp(s.midSwell, frozen ? 0 : env.audio.midSustained, 1.9, env.rawDt);
+        s.trebleSwell = THREE.MathUtils.damp(s.trebleSwell, frozen ? 0 : env.audio.trebleSustained, 2.3, env.rawDt);
 
-        // Track pulseSeq advances and write into 6-slot pluck ring buffer with zero heap allocations
+        // Track beat/band onset pulses and write into 8-slot chevron wave ring buffer (zero heap allocations)
         if (env.audio.pulseSeq !== s.lastPulseSeq) {
             s.lastPulseSeq = env.audio.pulseSeq;
             if (!frozen && weight > 0.01) {
-                const bandPool = BAND_BUNDLES[env.audio.pulseBand] ?? BAND_BUNDLES[1]!;
+                const bandPool = BAND_RIBBONS[env.audio.pulseBand] ?? BAND_RIBBONS[1]!;
                 s.bandRoundRobin = (s.bandRoundRobin + 1) % 9973;
-                let candidate = bandPool[s.bandRoundRobin % bandPool.length]!;
-                if (candidate === s.lastPluckedBundle && bandPool.length > 1) {
-                    candidate = bandPool[(s.bandRoundRobin + 1) % bandPool.length]!;
+                let primaryRibbon = bandPool[s.bandRoundRobin % bandPool.length]!;
+                if (primaryRibbon === s.lastPluckedRibbon && bandPool.length > 1) {
+                    primaryRibbon = bandPool[(s.bandRoundRobin + 1) % bandPool.length]!;
                 }
-                s.lastPluckedBundle = candidate;
+                s.lastPluckedRibbon = primaryRibbon;
 
-                const strength = THREE.MathUtils.clamp(env.audio.pulseStrength, 0.20, 1.25);
+                const strength = THREE.MathUtils.clamp(env.audio.pulseStrength, 0.24, 1.30);
                 const travelDir = (s.bandRoundRobin & 1) === 0 ? 1.0 : -1.0;
 
-                const slot = sharedUniforms.uPlucks.value[s.pluckCursor]!;
-                slot.set(candidate, env.uTime, strength, travelDir);
+                const slotA = sharedUniforms.uPlucks.value[s.pluckCursor]!;
+                slotA.set(primaryRibbon, env.uTime, strength, travelDir);
                 s.pluckCursor = (s.pluckCursor + 1) % PLUCK_SLOT_COUNT;
+
+                // Strong downbeats fan out a counter-flowing companion wave on a complementary silk ribbon
+                if (env.audio.pulseBand === 0 && strength > 0.72 && bandPool.length > 2) {
+                    const companionRibbon = bandPool[(s.bandRoundRobin + 2) % bandPool.length]!;
+                    if (companionRibbon !== primaryRibbon) {
+                        const slotB = sharedUniforms.uPlucks.value[s.pluckCursor]!;
+                        slotB.set(companionRibbon, env.uTime, strength * 0.82, -travelDir);
+                        s.pluckCursor = (s.pluckCursor + 1) % PLUCK_SLOT_COUNT;
+                    }
+                }
             }
         }
 
@@ -814,14 +1249,21 @@ const SilkStringsStage: React.FC<SpatialLazyEnvLayerProps & { onIdle: () => void
     return (
         <group ref={groupRef} name="spatial-silk-strings">
             <mesh
-                name="silk-string-bundles"
-                geometry={silkGeom}
-                material={silkMat}
+                name="silk-wave-chiffon-veil"
+                geometry={veilGeom}
+                material={veilMat}
+                renderOrder={-93}
+                frustumCulled={false}
+            />
+            <mesh
+                name="silk-wave-woven-threads"
+                geometry={threadGeom}
+                material={threadMat}
                 renderOrder={-92}
                 frustumCulled={false}
             />
             <points
-                name="silk-harmonic-stardust"
+                name="silk-wave-harmonic-stardust"
                 geometry={stardustGeom}
                 material={stardustMat}
                 renderOrder={-91}
