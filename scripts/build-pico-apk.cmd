@@ -56,8 +56,9 @@ if exist "C:\Program Files\nodejs\npm.cmd" set "NPM_CMD=C:\Program Files\nodejs\
 set "ROUTE_A_DIR=%REPO_ROOT%\apps\route-a-webspatial"
 set "ROUTE_B_DIR=%REPO_ROOT%\apps\route-b-pico-spatial"
 set "RELEASE_DIR=%REPO_ROOT%\release"
-set "APP_VERSION=v0.9.1"
+set "APP_VERSION=v0.9.2"
 set "RELEASE_APK=%RELEASE_DIR%\FoliaSpatial-PicoSpace-%APP_VERSION%-release.apk"
+set "STORE_ARM64_APK=%RELEASE_DIR%\FoliaSpatial-PicoSpace-%APP_VERSION%-store-arm64-release.apk"
 set "DEBUG_APK=%RELEASE_DIR%\FoliaSpatial-PicoSpace-%APP_VERSION%-debug.apk"
 set "ADB_EXE=adb"
 if not "%ANDROID_HOME%"=="" if exist "%ANDROID_HOME%\platform-tools\adb.exe" set "ADB_EXE=%ANDROID_HOME%\platform-tools\adb.exe"
@@ -97,25 +98,33 @@ if errorlevel 1 (
 )
 
 echo ============================================================
-echo   [3/3] Compiling Signed PICO Space Universal WebApp Engine APK...
+echo   [3/3] Compiling Signed PICO Space WebApp Engine APKs...
 echo ============================================================
-pushd "%ROUTE_B_DIR%"
-call "%ROUTE_B_DIR%\gradlew.bat" testDebugUnitTest assembleRelease assembleDebug
+pushd "%REPO_ROOT%"
+call "%REPO_ROOT%\gradlew.bat" -PincludeX86=true -PrebuildJni=true testDebugUnitTest assembleRelease assembleDebug
 if errorlevel 1 (
     popd
-    echo [ERROR] Gradle APK compilation failed.
+    echo [ERROR] Gradle Universal APK compilation failed.
     exit /b 1
 )
-popd
-
 if not exist "%RELEASE_DIR%" mkdir "%RELEASE_DIR%"
-copy /Y "%ROUTE_B_DIR%\app\build\outputs\apk\release\app-release.apk" "%RELEASE_APK%" >nul
-copy /Y "%ROUTE_B_DIR%\app\build\outputs\apk\debug\app-debug.apk" "%DEBUG_APK%" >nul
+copy /Y "%REPO_ROOT%\app\build\outputs\apk\release\app-release.apk" "%RELEASE_APK%" >nul
+copy /Y "%REPO_ROOT%\app\build\outputs\apk\debug\app-debug.apk" "%DEBUG_APK%" >nul
+
+call "%REPO_ROOT%\gradlew.bat" assembleRelease
+if errorlevel 1 (
+    popd
+    echo [ERROR] Gradle Store ARM64 APK compilation failed.
+    exit /b 1
+)
+copy /Y "%REPO_ROOT%\app\build\outputs\apk\release\app-release.apk" "%STORE_ARM64_APK%" >nul
+popd
 
 echo ============================================================
 echo   [DONE] Standalone PICO Space WebApp + Node.js APK Ready:
-echo     Release: %RELEASE_APK%
-echo     Debug:   %DEBUG_APK%
+echo     Universal Release: %RELEASE_APK%
+echo     Store ARM64 APK:   %STORE_ARM64_APK%
+echo     Universal Debug:   %DEBUG_APK%
 echo ============================================================
 goto :eof
 

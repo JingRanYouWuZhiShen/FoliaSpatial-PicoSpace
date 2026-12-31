@@ -64,6 +64,14 @@ function shouldSkipModuleFile(relPath) {
     return true;
   }
 
+  if (
+    norm.includes('@neteasecloudmusicapienhanced/api/public/') ||
+    norm.includes('/.yarn/') ||
+    norm.endsWith('pino-pretty/demo.png')
+  ) {
+    return true;
+  }
+
   const segments = lower.split('/');
   const nonModuleSegments = segments.filter((s, idx) => s !== 'node_modules' && idx < segments.length - 1);
   if (
@@ -109,7 +117,7 @@ function setNestedZipEntry(tree, zipPath, uint8Data) {
     if (!cursor[seg]) cursor[seg] = {};
     cursor = cursor[seg];
   }
-  cursor[parts[parts.length - 1]] = [uint8Data, { level: 6 }];
+  cursor[parts[parts.length - 1]] = [uint8Data, { level: 9 }];
 }
 
 function ensureLibnodeExtracted() {

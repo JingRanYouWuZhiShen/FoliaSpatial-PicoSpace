@@ -15,15 +15,16 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 
-# --- PICO Spatial SDK / Android Studio / Gradle (Route B) ---
+# --- PICO Spatial SDK / Android Studio / Gradle (Route B & Vibe Lab Root) ---
 .gradle/
 .kotlin/
 build/
+/app/
 !apps/route-a-webspatial/build/
 apps/route-b-pico-spatial/app/src/main/assets/web/
-apps/route-b-pico-spatial/app/src/main/assets/*.zip
-apps/route-b-pico-spatial/app/src/main/assets/*.sha256
-apps/route-b-pico-spatial/app/libnode/
+apps/route-b-pico-spatial/app/libnode/include/
+apps/route-b-pico-spatial/app/libnode/bin/x86_64/
+apps/route-b-pico-spatial/app/prebuilt-jni/x86_64/
 release/
 captures/
 .externalNativeBuild/
@@ -53,3 +54,7 @@ local-music/
 logs/
 *.log
 .cert/
+*.jks
+*.keystore
+keystore/
+keystore.properties
